@@ -26,12 +26,17 @@ import {
   type GraphStoreState,
 } from '../state/store';
 import type { ParamDomainMode } from '../types/math';
+import type { GraphStateV2 } from '../types/state';
 import {
   decodeStateFromUrlHashSync,
   encodeStateToUrlHashSync,
   migrateSchemaToV2,
 } from '../state/url-codec';
 import { executeComputeJob } from '../worker/compute.worker';
+import {
+  createInteractiveLodController,
+  type InteractiveLodController,
+} from '../worker/interactive-lod';
 import type { ComputeJobRequest, ComputeJobResponse } from '../worker/protocol';
 import { CommunityGalleryDrawer } from './CommunityGalleryDrawer';
 import { CustomOptimizerModal } from './CustomOptimizerModal';
@@ -103,9 +108,12 @@ export default function GraphStudioApp(): JSX.Element {
   const workerRef = useRef<Worker | null>(null);
   const seqRef = useRef(0);
   const wasmSeqRef = useRef(0);
+  const lodControllerRef = useRef<InteractiveLodController | null>(null);
+  const prevNonSliderDepsRef = useRef<readonly unknown[] | null>(null);
   const leftCanvasRef = useRef<HTMLCanvasElement>(null);
   const rightGlCanvasRef = useRef<HTMLCanvasElement>(null);
   const rightOverlayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const rightMath3DCanvasRef = useRef<HTMLCanvasElement>(null);
   const sidebarContainerRef = useRef<HTMLDivElement | null>(null);
   const asideScrollRef = useRef<HTMLElement | null>(null);
   const sidebarResizeRef = useRef<{
@@ -215,69 +223,136 @@ export default function GraphStudioApp(): JSX.Element {
     }
 
     return () => {
+      lodControllerRef.current?.dispose();
+      lodControllerRef.current = null;
       workerRef.current?.terminate();
     };
   }, []);
 
-  // Dispatch compute job whenever `storeState.graph` changes
+  // Dispatch compute job only when compute-relevant graph fields change
+  // (excludes pure camera/UI flags like camera3D, show3DAxes/Box/Grid/Probe so orbiting never re-meshes!)
+  const gCompute = storeState.graph;
   useEffect(() => {
+    if (!lodControllerRef.current) {
+      lodControllerRef.current = createInteractiveLodController({
+        getLatestGraph: () => graphStore.getState().graph,
+        dispatch: (g: GraphStateV2, interactive: boolean) => {
+          const paramValues: Record<string, number> = {};
+          const paramBounds: Record<
+            string,
+            { min: number; max: number; domainMode?: ParamDomainMode }
+          > = {};
+          for (const [k, sl] of Object.entries(g.sliders)) {
+            paramValues[k] = sl.value;
+            paramBounds[k] = {
+              min: sl.min,
+              max: sl.max,
+              domainMode: getSliderDomainMode(sl),
+            };
+          }
+
+          const dpr =
+            typeof window !== 'undefined'
+              ? Math.min(Math.max(window.devicePixelRatio || 1, 2), 3)
+              : 2;
+          const screenWidth = Math.round(
+            (leftCanvasRef.current?.clientWidth || 720) * Math.min(dpr, 2)
+          );
+          const screenHeight = Math.round(
+            (leftCanvasRef.current?.clientHeight || 520) * Math.min(dpr, 2)
+          );
+
+          const req: ComputeJobRequest = {
+            type: 'EVALUATE_FRAME',
+            seq: ++seqRef.current,
+            expressions: getPlottableExpressions(g.expressions),
+            paramValues,
+            paramBounds,
+            symbolOverrides: g.symbolOverrides,
+            subgradConvention: g.subgradConvention,
+            leftViewport: g.leftViewport,
+            rightViewport: g.rightViewport,
+            screenWidth,
+            screenHeight,
+            dataPoints: g.dataPoints,
+            lossKind: g.lossKind,
+            regularizationKind: g.regularizationKind,
+            regularizationRadius: g.regularizationRadius,
+            batchNormEnabled: g.batchNormEnabled,
+            optimizerRace: g.optimizerRace,
+            hoveredDataPointId: g.hoveredDataPointId,
+            surfaceParamW1: g.surfaceParamW1,
+            surfaceParamW2: g.surfaceParamW2,
+            functionLibrary: g.functionLibrary,
+            rightViewportMode: g.rightViewportMode,
+            viewMode: g.viewMode,
+            viewport3D: g.viewport3D,
+            interactive,
+          };
+
+          if (workerRef.current) {
+            workerRef.current.postMessage(req);
+          } else {
+            const res = executeComputeJob(req);
+            graphStore.getState().applyWorkerResult(res);
+          }
+        },
+      });
+    }
+
     const g = storeState.graph;
-    const paramValues: Record<string, number> = {};
-    const paramBounds: Record<
-      string,
-      { min: number; max: number; domainMode?: ParamDomainMode }
-    > = {};
-    for (const [k, sl] of Object.entries(g.sliders)) {
-      paramValues[k] = sl.value;
-      paramBounds[k] = {
-        min: sl.min,
-        max: sl.max,
-        domainMode: getSliderDomainMode(sl),
-      };
-    }
+    const nonSliderDeps = [
+      g.expressions,
+      g.symbolOverrides,
+      g.subgradConvention,
+      g.leftViewport,
+      g.rightViewport,
+      g.dataPoints,
+      g.lossKind,
+      g.regularizationKind,
+      g.regularizationRadius,
+      g.batchNormEnabled,
+      g.optimizerRace,
+      g.hoveredDataPointId,
+      g.surfaceParamW1,
+      g.surfaceParamW2,
+      g.functionLibrary,
+      g.rightViewportMode,
+      g.viewMode,
+      g.viewport3D,
+    ] as const;
 
-    const dpr =
-      typeof window !== 'undefined'
-        ? Math.min(Math.max(window.devicePixelRatio || 1, 2), 3)
-        : 2;
-    const screenWidth = Math.round(
-      (leftCanvasRef.current?.clientWidth || 720) * Math.min(dpr, 2)
+    const prevDeps = prevNonSliderDepsRef.current;
+    const nonSliderFieldsChanged =
+      prevDeps === null || nonSliderDeps.some((dep, idx) => !Object.is(dep, prevDeps[idx]));
+    prevNonSliderDepsRef.current = nonSliderDeps;
+
+    lodControllerRef.current.schedule(
+      g,
+      graphStore.getState().sliderScrubbing,
+      nonSliderFieldsChanged
     );
-    const screenHeight = Math.round(
-      (leftCanvasRef.current?.clientHeight || 520) * Math.min(dpr, 2)
-    );
-
-    const req: ComputeJobRequest = {
-      type: 'EVALUATE_FRAME',
-      seq: ++seqRef.current,
-      expressions: getPlottableExpressions(g.expressions),
-      paramValues,
-      paramBounds,
-      symbolOverrides: g.symbolOverrides,
-      subgradConvention: g.subgradConvention,
-      leftViewport: g.leftViewport,
-      rightViewport: g.rightViewport,
-      screenWidth,
-      screenHeight,
-      dataPoints: g.dataPoints,
-      lossKind: g.lossKind,
-      regularizationKind: g.regularizationKind,
-      regularizationRadius: g.regularizationRadius,
-      batchNormEnabled: g.batchNormEnabled,
-      optimizerRace: g.optimizerRace,
-      hoveredDataPointId: g.hoveredDataPointId,
-      surfaceParamW1: g.surfaceParamW1,
-      surfaceParamW2: g.surfaceParamW2,
-      functionLibrary: g.functionLibrary,
-    };
-
-    if (workerRef.current) {
-      workerRef.current.postMessage(req);
-    } else {
-      const res = executeComputeJob(req);
-      graphStore.getState().applyWorkerResult(res);
-    }
-  }, [storeState.graph]);
+  }, [
+    gCompute.expressions,
+    gCompute.sliders,
+    gCompute.symbolOverrides,
+    gCompute.subgradConvention,
+    gCompute.leftViewport,
+    gCompute.rightViewport,
+    gCompute.dataPoints,
+    gCompute.lossKind,
+    gCompute.regularizationKind,
+    gCompute.regularizationRadius,
+    gCompute.batchNormEnabled,
+    gCompute.optimizerRace,
+    gCompute.hoveredDataPointId,
+    gCompute.surfaceParamW1,
+    gCompute.surfaceParamW2,
+    gCompute.functionLibrary,
+    gCompute.rightViewportMode,
+    gCompute.viewMode,
+    gCompute.viewport3D,
+  ]);
 
   // Recompute QuickJS WASM trajectory only when trajectory-defining inputs change (not on every currentStep playback tick)
   const gForWasm = storeState.graph;
@@ -490,6 +565,7 @@ export default function GraphStudioApp(): JSX.Element {
             leftCanvas: leftCanvasRef.current,
             rightGlCanvas: rightGlCanvasRef.current,
             rightOverlayCanvas: rightOverlayCanvasRef.current,
+            rightMath3DCanvas: rightMath3DCanvasRef.current,
             title: storeState.graph.title,
             primaryLatex:
               getPlottableExpressions(storeState.graph.expressions)[0]?.latex ?? 'f(x)',
@@ -666,6 +742,7 @@ export default function GraphStudioApp(): JSX.Element {
           leftCanvasRef={leftCanvasRef}
           rightGlCanvasRef={rightGlCanvasRef}
           rightOverlayCanvasRef={rightOverlayCanvasRef}
+          rightMath3DCanvasRef={rightMath3DCanvasRef}
         />
       </div>
 

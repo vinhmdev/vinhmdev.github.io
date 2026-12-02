@@ -8,6 +8,9 @@ import { makeSlider, TEMPLATES_T01_T03 } from './t01-t03-activations';
 import { TEMPLATES_T04_T06 } from './t04-t06-losses';
 import { TEMPLATES_T07_T11 } from './t07-t11-prob-schedules';
 import { TEMPLATES_T12_T15 } from './t12-t15-specialized';
+import { MATH_3D_TEMPLATES } from './t3d-math3d';
+
+export { MATH_3D_TEMPLATES };
 
 export const BLANK_CANVAS_TEMPLATE: LessonTemplate = {
   id: 'T-00',
@@ -22,7 +25,7 @@ export const BLANK_CANVAS_TEMPLATE: LessonTemplate = {
     activeTemplateId: 'T-00',
     title: 'Blank Graph & Whiteboard',
     viewMode: 'inference',
-    rightViewportMode: 'loss_surface',
+    rightViewportMode: 'math_3d',
     probeX: null,
     showResiduals: true,
     dataPoints: [],
@@ -65,7 +68,7 @@ export const MATH_TEMPLATES: LessonTemplate[] = [
       activeTemplateId: 'M-01',
       title: 'Cubic Polynomial & Calculus',
       viewMode: 'inference',
-      rightViewportMode: 'loss_surface',
+      rightViewportMode: 'math_3d',
       probeX: 0.5,
       showResiduals: true,
       dataPoints: [],
@@ -101,7 +104,7 @@ export const MATH_TEMPLATES: LessonTemplate[] = [
       activeTemplateId: 'M-02',
       title: 'Trigonometry & Wave Interference',
       viewMode: 'inference',
-      rightViewportMode: 'loss_surface',
+      rightViewportMode: 'math_3d',
       probeX: null,
       showResiduals: true,
       dataPoints: [],
@@ -145,7 +148,7 @@ export const MATH_TEMPLATES: LessonTemplate[] = [
       activeTemplateId: 'M-03',
       title: 'Rational Functions & Asymptotes',
       viewMode: 'inference',
-      rightViewportMode: 'loss_surface',
+      rightViewportMode: 'math_3d',
       probeX: null,
       showResiduals: true,
       dataPoints: [],
@@ -188,7 +191,7 @@ export const MATH_TEMPLATES: LessonTemplate[] = [
       activeTemplateId: 'M-04',
       title: 'Exponential & Logarithmic Functions',
       viewMode: 'inference',
-      rightViewportMode: 'loss_surface',
+      rightViewportMode: 'math_3d',
       probeX: null,
       showResiduals: true,
       dataPoints: [],
@@ -231,7 +234,7 @@ export const MATH_TEMPLATES: LessonTemplate[] = [
       activeTemplateId: 'M-05',
       title: 'Gaussian Bell & Damped Oscillation',
       viewMode: 'inference',
-      rightViewportMode: 'loss_surface',
+      rightViewportMode: 'math_3d',
       probeX: null,
       showResiduals: true,
       dataPoints: [],
@@ -274,7 +277,7 @@ export const MATH_TEMPLATES: LessonTemplate[] = [
       activeTemplateId: 'M-06',
       title: 'Taylor Series of sin(x)',
       viewMode: 'inference',
-      rightViewportMode: 'loss_surface',
+      rightViewportMode: 'math_3d',
       probeX: null,
       showResiduals: true,
       dataPoints: [],
@@ -316,7 +319,7 @@ export const MATH_TEMPLATES: LessonTemplate[] = [
       activeTemplateId: 'M-07',
       title: 'Quartic Double-Well & Bifurcation',
       viewMode: 'inference',
-      rightViewportMode: 'loss_surface',
+      rightViewportMode: 'math_3d',
       probeX: 0.0,
       showResiduals: true,
       dataPoints: [],
@@ -350,7 +353,7 @@ export const MATH_TEMPLATES: LessonTemplate[] = [
       activeTemplateId: 'M-08',
       title: 'Piecewise Absolute Value & Floor Step',
       viewMode: 'inference',
-      rightViewportMode: 'loss_surface',
+      rightViewportMode: 'math_3d',
       probeX: null,
       showResiduals: true,
       dataPoints: [],
@@ -451,6 +454,52 @@ export const QUICK_FORMULA_GROUPS: QuickFormulaGroup[] = [
   },
 ];
 
+export const QUICK_FORMULA_3D_GROUP: QuickFormulaGroup = {
+  groupKey: 'qf_group_3d',
+  items: [
+    {
+      label: 'z = sin(x)·cos(y)',
+      desc: '3D wave surface',
+      latex: 'z = a \\cdot \\sin(x) \\cdot \\cos(y)',
+    },
+    {
+      label: 'z = x² - y²',
+      desc: 'Hyperbolic paraboloid (saddle)',
+      latex: 'z = 0.25 \\cdot (x^2 - y^2)',
+    },
+    {
+      label: 'z = sin(√(x²+y²))',
+      desc: 'Radial ripple surface',
+      latex: 'z = 2 \\cdot \\frac{\\sin(\\sqrt{x^2 + y^2})}{\\sqrt{x^2 + y^2} + 0.3}',
+    },
+    {
+      label: 'r(t) = (cos t, sin t, 0.3t)',
+      desc: '3D parametric helix curve',
+      latex: 'r(t) = (2 \\cdot \\cos(t), 2 \\cdot \\sin(t), 0.3 \\cdot t - 2)',
+    },
+    {
+      label: 'Torus S(u, v)',
+      desc: '3D parametric torus surface',
+      latex: 'S(u, v) = ((2.5 + \\cos(v)) \\cdot \\cos(u), (2.5 + \\cos(v)) \\cdot \\sin(u), \\sin(v))',
+    },
+    {
+      label: 'x² + y² + z² = 9',
+      desc: 'Implicit 3D sphere (Surface Nets)',
+      latex: 'x^2 + y^2 + z^2 = 9',
+    },
+    {
+      label: 'vec(2, 1, 3)',
+      desc: '3D vector arrow',
+      latex: '\\vec{v} = (2, 1, 3)',
+    },
+  ],
+};
+
+export const ALL_QUICK_FORMULA_GROUPS: QuickFormulaGroup[] = [
+  ...QUICK_FORMULA_GROUPS,
+  QUICK_FORMULA_3D_GROUP,
+];
+
 export const ALL_ML_TEMPLATES: LessonTemplate[] = [
   ...TEMPLATES_T01_T03,
   ...TEMPLATES_T04_T06,
@@ -464,12 +513,23 @@ export const ALL_EXPLORE_TEMPLATES: LessonTemplate[] = [
   ...ALL_ML_TEMPLATES,
 ];
 
+export const ALL_EXPLORE_TEMPLATES_WITH_3D: LessonTemplate[] = [
+  ...MATH_3D_TEMPLATES,
+  ...ALL_EXPLORE_TEMPLATES,
+];
+
 export function isMathTemplateId(id: string): boolean {
-  return id === 'T-00' || id.startsWith('M-');
+  return id === 'T-00' || id.startsWith('M-') || id.startsWith('M3D-');
+}
+
+export function isMath3DTemplateId(id: string): boolean {
+  return id.startsWith('M3D-');
 }
 
 export function getTemplateById(id: string): LessonTemplate {
   if (id === 'T-00') return BLANK_CANVAS_TEMPLATE;
+  const math3dTpl = MATH_3D_TEMPLATES.find((t) => t.id === id);
+  if (math3dTpl) return math3dTpl;
   const mathTpl = MATH_TEMPLATES.find((t) => t.id === id);
   if (mathTpl) return mathTpl;
   const dynamicLessons = getRegisteredLessons();

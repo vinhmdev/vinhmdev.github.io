@@ -4,6 +4,7 @@
 import { createStore } from 'zustand/vanilla';
 import type {
   LibraryFunctionEntry,
+  MathExprPlotKind,
   ParamDomainMode,
   SubgradConvention,
   SymbolRole,
@@ -17,14 +18,19 @@ import type {
   GraphStateV2,
   HashSessionMode,
   LossKind,
+  Math3DCameraState,
+  Math3DProbeState,
+  Math3DRenderPacket,
   MobileTabMode,
   OptimizerId,
   OptimizerTrajectoryStep,
   RegularizationKind,
   RightViewportMode,
   SliderState,
+  SurfaceShadingMode,
   ViewMode,
   Viewport2DBounds,
+  Viewport3DBounds,
   WhiteboardStroke,
   WhiteboardTool,
   WorkspaceMode,
@@ -135,6 +141,12 @@ export function createInitialGraphState(templateId = 'T-00'): GraphStateV2 {
     hoveredDataPointId: null,
     surfaceParamW1: partial.surfaceParamW1,
     surfaceParamW2: partial.surfaceParamW2,
+    viewport3D: partial.viewport3D,
+    camera3D: partial.camera3D,
+    show3DAxes: partial.show3DAxes,
+    show3DBox: partial.show3DBox,
+    show3DGrid: partial.show3DGrid,
+    show3DProbe: partial.show3DProbe,
     functionLibrary:
       partial.functionLibrary ??
       DEFAULT_FUNCTION_LIBRARY.map((entry) => ({ ...entry })),
@@ -171,6 +183,8 @@ export function syncSlidersFromExpressions(state: GraphStateV2): GraphStateV2 {
     (s.min === -1 && s.max === 1) ||
     (s.min === 0.01 && s.max === 1);
 
+  const prefer3D = state.rightViewportMode === 'math_3d' && state.viewMode !== 'inference';
+
   for (const expr of plottable) {
     const trimmed = expr.latex.trim();
     if (!trimmed) continue;
@@ -178,7 +192,8 @@ export function syncSlidersFromExpressions(state: GraphStateV2): GraphStateV2 {
       trimmed,
       state.symbolOverrides,
       userFunctions,
-      unlockedSymbols
+      unlockedSymbols,
+      { prefer3D }
     );
     if (!classified.valid) {
       hasInvalidNonEmptyExpr = true;
@@ -366,6 +381,64 @@ export function syncSlidersFromExpressions(state: GraphStateV2): GraphStateV2 {
   };
 }
 
+function isPlotKind3D(plotKind?: MathExprPlotKind): boolean {
+  return Boolean(plotKind && plotKind !== 'curve_2d');
+}
+
+/**
+ * When a user adds or edits a strictly 3D expression (`explicit_3d`, `parametric_*_3d`,
+ * `implicit_3d`, `point_3d`, `vector_3d`), computes the atomic viewport update needed to
+ * reveal the 3D canvas in the same `commitGraph(..., true)` call (1-step Undo).
+ */
+function resolveAuto3DViewport(
+  g: GraphStateV2,
+  nextExpressions: ExpressionItem[],
+  changedIds: ReadonlySet<string>
+): { viewMode: ViewMode; rightViewportMode: RightViewportMode } | null {
+  if (g.rightViewportMode === 'math_3d' && g.viewMode !== 'inference') {
+    return null;
+  }
+
+  const plottable = getPlottableExpressions(nextExpressions);
+  const userFunctions = buildUserFunctionRegistry(plottable, g.functionLibrary);
+
+  let hasChanged3D = false;
+  for (const expr of plottable) {
+    if (!changedIds.has(expr.id) || !expr.visible) continue;
+    const trimmed = expr.latex.trim();
+    if (!trimmed) continue;
+    const cls = classifyLatexExpression(trimmed, g.symbolOverrides, userFunctions, undefined, {
+      prefer3D: false,
+    });
+    if (cls.valid && isPlotKind3D(cls.plotKind)) {
+      hasChanged3D = true;
+      break;
+    }
+  }
+  if (!hasChanged3D) return null;
+
+  if (g.viewMode === 'inference') {
+    const hasVisible2D = plottable.some((expr) => {
+      if (!expr.visible) return false;
+      const trimmed = expr.latex.trim();
+      if (!trimmed) return false;
+      const cls = classifyLatexExpression(trimmed, g.symbolOverrides, userFunctions, undefined, {
+        prefer3D: true,
+      });
+      return cls.valid && !isPlotKind3D(cls.plotKind);
+    });
+    return {
+      rightViewportMode: 'math_3d',
+      viewMode: hasVisible2D ? 'dual' : 'optimization',
+    };
+  }
+
+  return {
+    rightViewportMode: 'math_3d',
+    viewMode: g.viewMode,
+  };
+}
+
 export interface GraphStoreState {
   graph: GraphStateV2;
   workspaceMode: WorkspaceMode;
@@ -393,6 +466,9 @@ export interface GraphStoreState {
   functionLibraryFocusName: string | null;
   /** Latest computed worker output */
   curves: CurveRenderPacket[];
+  math3DPackets: Math3DRenderPacket[];
+  math3DProbe: Math3DProbeState | null;
+  sliderScrubbing: boolean;
   trainLoss: number;
   testLoss: number;
   lossGrid: Float32Array;
@@ -424,7 +500,17 @@ export interface GraphStoreState {
   updateExpressionLabel: (id: string, label: string) => void;
   updateExpressionStyle: (
     id: string,
-    patch: { color?: string; lineStyle?: CurveLineStyle; lineWidth?: number }
+    patch: {
+      color?: string;
+      lineStyle?: CurveLineStyle;
+      lineWidth?: number;
+      surfaceOpacity?: number;
+      surfaceShading?: SurfaceShadingMode;
+      showContours?: boolean;
+      showWireframe?: boolean;
+      paramRange?: [number, number];
+      paramRangeV?: [number, number];
+    }
   ) => void;
   cloneDerivativeAsExpression: (
     sourceExprId: string,
@@ -486,6 +572,15 @@ export interface GraphStoreState {
   setBatchNormEnabled: (enabled: boolean) => void;
   setLeftViewport: (vp: Viewport2DBounds) => void;
   setRightViewport: (vp: Viewport2DBounds) => void;
+  setViewport3D: (vp: Viewport3DBounds) => void;
+  setCamera3D: (cam: Math3DCameraState) => void;
+  setMath3DFlags: (patch: {
+    show3DAxes?: boolean;
+    show3DBox?: boolean;
+    show3DGrid?: boolean;
+    show3DProbe?: boolean;
+  }) => void;
+  setMath3DProbe: (probe: Math3DProbeState | null) => void;
   setOrbit3D: (pitch: number, yaw: number, zScale?: number) => void;
   updateOptimizerRace: (patch: Partial<GraphStateV2['optimizerRace']>) => void;
   stepOptimizerRace: () => boolean;
@@ -517,6 +612,7 @@ export interface GraphStoreState {
   redoWhiteboard: () => void;
   applyWorkerResult: (res: {
     curves: CurveRenderPacket[];
+    math3DPackets?: Math3DRenderPacket[];
     trainLoss: number;
     testLoss: number;
     lossGrid: Float32Array;
@@ -676,7 +772,8 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
   function commitGraph(
     nextGraph: GraphStateV2,
     recordUndo = false,
-    skipExprSync = false
+    skipExprSync = false,
+    extraState?: Partial<GraphStoreState>
   ): void {
     const prev = get();
     const synced = skipExprSync ? nextGraph : syncSlidersFromExpressions(nextGraph);
@@ -689,7 +786,7 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
       ? { ...prev.cloudMeta, isDirty: true }
       : null;
 
-    set({ graph: synced, undoStack, redoStack, cloudMeta });
+    set({ graph: synced, undoStack, redoStack, cloudMeta, ...extraState });
     scheduleAutoSave(synced, 500);
     scheduleStatelessUrlUpdate(prev.sessionMode, () => encodeStateToUrlHashSync(synced), 300);
   }
@@ -715,6 +812,9 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
     functionLibraryDrawerOpen: false,
     functionLibraryFocusName: null,
     curves: [],
+    math3DPackets: [],
+    math3DProbe: null,
+    sliderScrubbing: false,
     trainLoss: 0,
     testLoss: 0,
     lossGrid: new Float32Array(128 * 128),
@@ -725,7 +825,7 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
     computeDurationMs: 0,
 
     loadFullState(next, pushUndo = false) {
-      set({ workspaceMode: 'ml' });
+      set({ workspaceMode: 'ml', math3DProbe: null, sliderScrubbing: false });
       commitGraph(next, pushUndo);
     },
 
@@ -733,6 +833,8 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
       const next = createInitialGraphState(templateId);
       set({
         workspaceMode: 'ml',
+        math3DProbe: null,
+        sliderScrubbing: false,
         whiteboardStrokes: [],
         whiteboardUndoStack: [],
         whiteboardRedoStack: [],
@@ -746,6 +848,8 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
       const next = createInitialGraphState('T-00');
       set({
         workspaceMode: 'ml',
+        math3DProbe: null,
+        sliderScrubbing: false,
         whiteboardStrokes: [],
         whiteboardUndoStack: [],
         whiteboardRedoStack: [],
@@ -812,7 +916,8 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
             }
           : e
       );
-      commitGraph({ ...g, expressions }, true);
+      const auto3D = resolveAuto3DViewport(g, expressions, new Set([id]));
+      commitGraph(auto3D ? { ...g, expressions, ...auto3D } : { ...g, expressions }, true);
     },
 
     updateExpressionLabel(id, label) {
@@ -833,6 +938,18 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
               ...(patch.color !== undefined ? { color: patch.color } : {}),
               ...(patch.lineStyle !== undefined ? { lineStyle: patch.lineStyle } : {}),
               ...(patch.lineWidth !== undefined ? { lineWidth: patch.lineWidth } : {}),
+              ...(patch.surfaceOpacity !== undefined
+                ? { surfaceOpacity: Math.min(Math.max(patch.surfaceOpacity, 0.1), 1.0) }
+                : {}),
+              ...(patch.surfaceShading !== undefined
+                ? { surfaceShading: patch.surfaceShading }
+                : {}),
+              ...(patch.showContours !== undefined ? { showContours: patch.showContours } : {}),
+              ...(patch.showWireframe !== undefined
+                ? { showWireframe: patch.showWireframe }
+                : {}),
+              ...(patch.paramRange !== undefined ? { paramRange: patch.paramRange } : {}),
+              ...(patch.paramRangeV !== undefined ? { paramRangeV: patch.paramRangeV } : {}),
             }
           : e
       );
@@ -926,10 +1043,9 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
         showSecondDerivative: false,
         ...(inferredLabel ? { label: inferredLabel } : {}),
       };
-      commitGraph(
-        { ...g, expressions: ensureFitTarget([...g.expressions, newExpr]) },
-        true
-      );
+      const expressions = ensureFitTarget([...g.expressions, newExpr]);
+      const auto3D = resolveAuto3DViewport(g, expressions, new Set([newExpr.id]));
+      commitGraph(auto3D ? { ...g, expressions, ...auto3D } : { ...g, expressions }, true);
     },
 
     addExpressionsBatch(items, replaceId) {
@@ -971,17 +1087,32 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
       const withFit = expressions.map((e) =>
         e.id === previousFitId && !isNoteExpression(e) ? { ...e, fitLoss: true } : e
       );
-      commitGraph({ ...g, expressions: ensureFitTarget(withFit) }, true);
+      const nextExpressions = ensureFitTarget(withFit);
+      const auto3D = resolveAuto3DViewport(
+        g,
+        nextExpressions,
+        new Set(created.map((e) => e.id))
+      );
+      commitGraph(
+        auto3D
+          ? { ...g, expressions: nextExpressions, ...auto3D }
+          : { ...g, expressions: nextExpressions },
+        true
+      );
     },
 
     setExpressionKind(id, kind) {
       const g = get().graph;
-      const expressions = g.expressions.map((e) => {
-        if (e.id !== id) return e;
-        const { kind: _prevKind, ...rest } = e;
-        return kind === 'note' ? { ...rest, kind: 'note' as const, fitLoss: false } : rest;
-      });
-      commitGraph({ ...g, expressions: ensureFitTarget(expressions) }, true);
+      const expressions = ensureFitTarget(
+        g.expressions.map((e) => {
+          if (e.id !== id) return e;
+          const { kind: _prevKind, ...rest } = e;
+          return kind === 'note' ? { ...rest, kind: 'note' as const, fitLoss: false } : rest;
+        })
+      );
+      const auto3D =
+        kind === 'plot' ? resolveAuto3DViewport(g, expressions, new Set([id])) : null;
+      commitGraph(auto3D ? { ...g, expressions, ...auto3D } : { ...g, expressions }, true);
     },
 
     reorderExpressions(fromIndex, toIndex) {
@@ -1443,7 +1574,9 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
       const optimizerRace = g.optimizerRace.playing
         ? { ...g.optimizerRace, playing: false }
         : g.optimizerRace;
-      commitGraph({ ...g, sliders, rightViewport, optimizerRace }, commitUndo, true);
+      commitGraph({ ...g, sliders, rightViewport, optimizerRace }, commitUndo, true, {
+        sliderScrubbing: !commitUndo,
+      });
     },
 
     updateSliderBounds(name, bounds) {
@@ -1591,7 +1724,8 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
       commitGraph(
         { ...g, sliders, rightViewport },
         bounds.domainMode !== undefined,
-        true
+        true,
+        { sliderScrubbing: false }
       );
     },
 
@@ -1618,7 +1752,7 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
         g.surfaceParamW1,
         g.surfaceParamW2
       );
-      commitGraph({ ...g, sliders, rightViewport }, true, true);
+      commitGraph({ ...g, sliders, rightViewport }, true, true, { sliderScrubbing: false });
     },
 
     reorderSliders(fromIndex, toIndex) {
@@ -1792,7 +1926,9 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
           g.surfaceParamW1,
           g.surfaceParamW2
         );
-        commitGraph({ ...g, sliders: nextSliders, rightViewport }, false, true);
+        commitGraph({ ...g, sliders: nextSliders, rightViewport }, false, true, {
+          sliderScrubbing: false,
+        });
       }
       return anyStillPlaying;
     },
@@ -1861,6 +1997,36 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
 
     setRightViewport(rightViewport) {
       commitGraph({ ...get().graph, rightViewport }, false, true);
+    },
+
+    setViewport3D(viewport3D) {
+      commitGraph({ ...get().graph, viewport3D }, true, true);
+    },
+
+    setCamera3D(camera3D) {
+      commitGraph({ ...get().graph, camera3D }, false, true);
+    },
+
+    setMath3DFlags(patch) {
+      const g = get().graph;
+      if (patch.show3DProbe === false) {
+        set({ math3DProbe: null });
+      }
+      commitGraph(
+        {
+          ...g,
+          ...(patch.show3DAxes !== undefined ? { show3DAxes: patch.show3DAxes } : {}),
+          ...(patch.show3DBox !== undefined ? { show3DBox: patch.show3DBox } : {}),
+          ...(patch.show3DGrid !== undefined ? { show3DGrid: patch.show3DGrid } : {}),
+          ...(patch.show3DProbe !== undefined ? { show3DProbe: patch.show3DProbe } : {}),
+        },
+        false,
+        true
+      );
+    },
+
+    setMath3DProbe(math3DProbe) {
+      set({ math3DProbe });
     },
 
     setOrbit3D(pitch, yaw, zScale) {
@@ -2125,6 +2291,7 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
         graph: previous,
         curves,
         cloudMeta,
+        sliderScrubbing: false,
         undoStack: prev.undoStack.slice(0, -1),
         redoStack: [prev.graph, ...prev.redoStack].slice(0, MAX_UNDO_STEPS),
       });
@@ -2149,6 +2316,7 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
         graph: next,
         curves,
         cloudMeta,
+        sliderScrubbing: false,
         undoStack: [...prev.undoStack, prev.graph].slice(-MAX_UNDO_STEPS),
         redoStack: prev.redoStack.slice(1),
       });
@@ -2317,6 +2485,7 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
 
       set({
         curves: res.curves,
+        ...(res.math3DPackets !== undefined ? { math3DPackets: res.math3DPackets } : {}),
         trainLoss: res.trainLoss,
         testLoss: res.testLoss,
         lossGrid: res.lossGrid,

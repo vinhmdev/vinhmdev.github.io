@@ -116,7 +116,9 @@ export function ToolbarSubheader({
                 m === 'inference'
                   ? t('view_inference')
                   : m === 'optimization'
-                    ? t('view_optimization')
+                    ? graph.rightViewportMode === 'math_3d'
+                      ? t('view_optimization_math3d')
+                      : t('view_optimization')
                     : t('view_dual')
               }
               class={`px-2.5 h-7 text-xs font-medium whitespace-nowrap transition-colors ${
@@ -136,7 +138,9 @@ export function ToolbarSubheader({
                 {m === 'inference'
                   ? t('view_inference')
                   : m === 'optimization'
-                    ? t('view_optimization')
+                    ? graph.rightViewportMode === 'math_3d'
+                      ? t('view_optimization_math3d')
+                      : t('view_optimization')
                     : t('view_dual')}
               </span>
             </button>

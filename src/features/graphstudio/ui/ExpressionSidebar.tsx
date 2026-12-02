@@ -25,7 +25,7 @@ import {
 } from '../core/parser/cortex-setup';
 import { analyzePastedLatex, shouldInterceptPaste } from '../core/parser/latex-importer';
 import { resolveSurfaceParamPair } from '../core/simulation/loss-evaluator';
-import { QUICK_FORMULA_GROUPS } from '../extensions/templates';
+import { ALL_QUICK_FORMULA_GROUPS } from '../extensions/templates';
 import { t } from '../scripts/i18n-client';
 import { getPlottableExpressions, isNoteExpression } from '../state/expression-kind';
 import {
@@ -34,8 +34,8 @@ import {
   graphStore,
   type GraphStoreState,
 } from '../state/store';
-import type { SymbolRole } from '../types/math';
-import type { CurveLineStyle } from '../types/state';
+import type { MathExprPlotKind, SymbolRole } from '../types/math';
+import type { CurveLineStyle, SurfaceShadingMode } from '../types/state';
 import { CompactSliderCard } from './CompactSliderCard';
 import { FloatingPopover } from './FloatingPopover';
 import {
@@ -109,11 +109,21 @@ const ROLE_OPTIONS: {
   },
 ];
 
+const PLOT_KIND_BADGE_KEY: Partial<Record<MathExprPlotKind, string>> = {
+  explicit_3d: 'math3d_badge_surface',
+  parametric_surface_3d: 'math3d_badge_param_surf',
+  parametric_curve_3d: 'math3d_badge_curve',
+  implicit_3d: 'math3d_badge_implicit',
+  point_3d: 'math3d_badge_point',
+  vector_3d: 'math3d_badge_vector',
+};
+
 export function ExpressionSidebar({
   storeState,
   visibleSection = 'all',
 }: SidebarProps): JSX.Element {
-  const { graph, curves } = storeState;
+  const { graph, curves, math3DPackets } = storeState;
+  const prefer3D = graph.rightViewportMode === 'math_3d' && graph.viewMode !== 'inference';
   const sliderList = Object.values(graph.sliders);
   const [openRoleMenuKey, setOpenRoleMenuKey] = useState<string | null>(null);
   const [openStyleMenuExprId, setOpenStyleMenuExprId] = useState<string | null>(null);
@@ -383,7 +393,7 @@ export function ExpressionSidebar({
               matchAnchorWidth
               class="p-1.5 flex flex-col gap-2 text-xs"
             >
-              {QUICK_FORMULA_GROUPS.map((grp) => (
+              {ALL_QUICK_FORMULA_GROUPS.map((grp) => (
                 <div key={grp.groupKey} class="flex flex-col gap-0.5">
                   <div class="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
                     {t(grp.groupKey)}
@@ -448,9 +458,14 @@ export function ExpressionSidebar({
               const classified = classifyLatexExpression(
                 expr.latex,
                 graph.symbolOverrides,
-                userFunctions
+                userFunctions,
+                undefined,
+                { prefer3D }
               );
+              const plotKind = classified.plotKind ?? 'curve_2d';
+              const plotKindBadgeKey = PLOT_KIND_BADGE_KEY[plotKind];
               const curvePacket = curves.find((c) => c.exprId === expr.id);
+              const math3DPacket = math3DPackets.find((p) => p.exprId === expr.id);
               const derivSymbol = resolveDerivSymbol(
                 classified.signature?.rawHeader ?? expr.label
               );
@@ -463,16 +478,26 @@ export function ExpressionSidebar({
               const isShadowed = shadowedExprIds.has(expr.id);
 
               const firstDerivLatex =
-                classified.valid && expr.showFirstDerivative
+                classified.valid && expr.showFirstDerivative && plotKind === 'curve_2d'
                   ? curvePacket?.firstDerivFormulaLatex ||
                     mathJsonToLatex(symbolicDiff(classified.stabilizedExpr, classified.primaryVar))
                   : undefined;
               const secondDerivLatex =
-                classified.valid && expr.showSecondDerivative
+                classified.valid && expr.showSecondDerivative && plotKind === 'curve_2d'
                   ? curvePacket?.secondDerivFormulaLatex ||
                     mathJsonToLatex(
                       symbolicSecondDiff(classified.stabilizedExpr, classified.primaryVar)
                     )
+                  : undefined;
+              const partialDxLatex =
+                classified.valid && expr.showFirstDerivative && plotKind === 'explicit_3d'
+                  ? (math3DPacket?.kind === 'surface' ? math3DPacket.partialDxLatex : undefined) ||
+                    mathJsonToLatex(symbolicDiff(classified.stabilizedExpr, 'x'))
+                  : undefined;
+              const partialDyLatex =
+                classified.valid && expr.showFirstDerivative && plotKind === 'explicit_3d'
+                  ? (math3DPacket?.kind === 'surface' ? math3DPacket.partialDyLatex : undefined) ||
+                    mathJsonToLatex(symbolicDiff(classified.stabilizedExpr, 'y'))
                   : undefined;
 
               const exprHandleBind = exprSortable.getHandleBind(expr.id, idx, () => {
@@ -648,6 +673,11 @@ export function ExpressionSidebar({
                             }
                             class="w-0 min-w-[3.5rem] flex-1 text-ellipsis px-1.5 py-0.5 rounded border border-transparent hover:border-neutral-300 dark:hover:border-neutral-700 focus:border-orange-500 focus:bg-neutral-50 dark:focus:bg-neutral-950 bg-transparent font-semibold text-neutral-700 dark:text-neutral-200 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 text-xs focus:outline-none transition-colors"
                           />
+                          {classified.valid && plotKindBadgeKey && (
+                            <span class="shrink-0 px-1 py-px rounded bg-purple-500/15 border border-purple-500/35 text-purple-700 dark:text-purple-300 text-[9px] font-semibold">
+                              {t(plotKindBadgeKey)}
+                            </span>
+                          )}
                         </div>
 
                         <div class="flex items-center gap-0.5 shrink-0">
@@ -1012,6 +1042,32 @@ export function ExpressionSidebar({
                           );
                         })()}
 
+                      {/* Symbolic Partial Derivative Readouts for Explicit 3D Surfaces */}
+                      {classified.valid &&
+                        expr.showFirstDerivative &&
+                        plotKind === 'explicit_3d' &&
+                        partialDxLatex &&
+                        partialDyLatex && (
+                          <div class="flex flex-col gap-1 text-[11px] text-neutral-600 dark:text-neutral-300 bg-neutral-100/70 dark:bg-neutral-800/60 px-2 py-1 rounded">
+                            <div
+                              class="gs-katex-line min-w-0 overflow-x-auto"
+                              dangerouslySetInnerHTML={{
+                                __html: renderLatexPreview(
+                                  `\\frac{\\partial z}{\\partial x} = ${partialDxLatex}`
+                                ),
+                              }}
+                            />
+                            <div
+                              class="gs-katex-line min-w-0 overflow-x-auto"
+                              dangerouslySetInnerHTML={{
+                                __html: renderLatexPreview(
+                                  `\\frac{\\partial z}{\\partial y} = ${partialDyLatex}`
+                                ),
+                              }}
+                            />
+                          </div>
+                        )}
+
                       {/* Symbolic Derivative Readouts [FR-2.1] */}
                       {classified.valid && expr.showFirstDerivative && firstDerivLatex && (
                         <div class="flex items-center justify-between gap-1.5 text-[11px] text-neutral-600 dark:text-neutral-300 bg-neutral-100/70 dark:bg-neutral-800/60 px-2 py-1 rounded">
@@ -1317,6 +1373,201 @@ export function ExpressionSidebar({
               })}
             </div>
           </div>
+
+          {(() => {
+            const styleClassified = classifyLatexExpression(
+              activeStyleExpr.latex,
+              graph.symbolOverrides,
+              userFunctions,
+              undefined,
+              { prefer3D }
+            );
+            const spk = styleClassified.plotKind ?? 'curve_2d';
+            const is3DSurface =
+              spk === 'explicit_3d' ||
+              spk === 'parametric_surface_3d' ||
+              spk === 'implicit_3d';
+            const isParametric =
+              spk === 'parametric_curve_3d' || spk === 'parametric_surface_3d';
+            if (!is3DSurface && !isParametric) return null;
+
+            const curOpacity = activeStyleExpr.surfaceOpacity ?? 0.85;
+            const curShading: SurfaceShadingMode = activeStyleExpr.surfaceShading ?? 'solid';
+            const curContours = activeStyleExpr.showContours !== false;
+            const curWire = activeStyleExpr.showWireframe !== false;
+            const curRangeU: [number, number] =
+              activeStyleExpr.paramRange ??
+              (spk === 'parametric_curve_3d' ? [0, 4 * Math.PI] : [0, 2 * Math.PI]);
+            const curRangeV: [number, number] = activeStyleExpr.paramRangeV ?? [0, 2 * Math.PI];
+
+            return (
+              <div class="flex flex-col gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-800">
+                {is3DSurface && (
+                  <>
+                    <div class="flex flex-col gap-1">
+                      <div class="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                        <span>{t('math3d_surface_opacity')}</span>
+                        <span class="font-mono text-neutral-600 dark:text-neutral-300">
+                          {Math.round(curOpacity * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.1"
+                        max="1"
+                        step="0.05"
+                        value={curOpacity}
+                        aria-label={t('math3d_surface_opacity')}
+                        onInput={(e) =>
+                          storeState.updateExpressionStyle(activeStyleExpr.id, {
+                            surfaceOpacity: Number((e.target as HTMLInputElement).value),
+                          })
+                        }
+                        class="w-full accent-orange-500"
+                      />
+                    </div>
+
+                    <div class="flex flex-col gap-1">
+                      <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                        {t('math3d_shading_label')}
+                      </span>
+                      <div class="grid grid-cols-3 gap-1">
+                        {(
+                          [
+                            { id: 'solid' as const, label: t('math3d_shading_solid') },
+                            { id: 'heightmap' as const, label: t('math3d_shading_height') },
+                            { id: 'wireframe' as const, label: t('math3d_shading_wire') },
+                          ] as const
+                        ).map((sh) => (
+                          <button
+                            key={sh.id}
+                            type="button"
+                            onClick={() =>
+                              storeState.updateExpressionStyle(activeStyleExpr.id, {
+                                surfaceShading: sh.id,
+                              })
+                            }
+                            class={`py-1 px-1 rounded border text-[10px] font-medium transition-colors ${
+                              curShading === sh.id
+                                ? 'border-orange-500 bg-orange-500/15 text-orange-700 dark:text-orange-300 font-semibold'
+                                : 'border-neutral-200 dark:border-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
+                            }`}
+                          >
+                            {sh.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div class="flex items-center justify-between gap-2 text-[11px]">
+                      <label class="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={curContours}
+                          onChange={(e) =>
+                            storeState.updateExpressionStyle(activeStyleExpr.id, {
+                              showContours: (e.target as HTMLInputElement).checked,
+                            })
+                          }
+                        />
+                        <span>{t('math3d_contours_toggle')}</span>
+                      </label>
+                      <label class="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={curWire}
+                          onChange={(e) =>
+                            storeState.updateExpressionStyle(activeStyleExpr.id, {
+                              showWireframe: (e.target as HTMLInputElement).checked,
+                            })
+                          }
+                        />
+                        <span>{t('math3d_wireframe_toggle')}</span>
+                      </label>
+                    </div>
+                  </>
+                )}
+
+                {isParametric && (() => {
+                  const var0 =
+                    styleClassified.independentVars?.[0] ??
+                    (spk === 'parametric_curve_3d' ? 't' : 'u');
+                  const var1 = styleClassified.independentVars?.[1] ?? 'v';
+                  return (
+                  <div class="flex flex-col gap-1">
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                      {t('math3d_param_range')}
+                    </span>
+                    <div class="grid grid-cols-[minmax(16px,auto)_1fr_1fr] items-center gap-1 font-mono text-[10px]">
+                      <span class="font-bold text-neutral-500">{var0}</span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={Number(curRangeU[0].toFixed(2))}
+                        onChange={(e) => {
+                          const v = Number((e.target as HTMLInputElement).value);
+                          if (Number.isFinite(v)) {
+                            storeState.updateExpressionStyle(activeStyleExpr.id, {
+                              paramRange: [v, Math.max(v + 0.1, curRangeU[1])],
+                            });
+                          }
+                        }}
+                        class="w-full h-6 px-1 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
+                      />
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={Number(curRangeU[1].toFixed(2))}
+                        onChange={(e) => {
+                          const v = Number((e.target as HTMLInputElement).value);
+                          if (Number.isFinite(v)) {
+                            storeState.updateExpressionStyle(activeStyleExpr.id, {
+                              paramRange: [Math.min(curRangeU[0], v - 0.1), v],
+                            });
+                          }
+                        }}
+                        class="w-full h-6 px-1 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
+                      />
+                    </div>
+                    {spk === 'parametric_surface_3d' && (
+                      <div class="grid grid-cols-[minmax(16px,auto)_1fr_1fr] items-center gap-1 font-mono text-[10px]">
+                        <span class="font-bold text-neutral-500">{var1}</span>
+                        <input
+                          type="number"
+                          step="0.5"
+                          value={Number(curRangeV[0].toFixed(2))}
+                          onChange={(e) => {
+                            const v = Number((e.target as HTMLInputElement).value);
+                            if (Number.isFinite(v)) {
+                              storeState.updateExpressionStyle(activeStyleExpr.id, {
+                                paramRangeV: [v, Math.max(v + 0.1, curRangeV[1])],
+                              });
+                            }
+                          }}
+                          class="w-full h-6 px-1 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
+                        />
+                        <input
+                          type="number"
+                          step="0.5"
+                          value={Number(curRangeV[1].toFixed(2))}
+                          onChange={(e) => {
+                            const v = Number((e.target as HTMLInputElement).value);
+                            if (Number.isFinite(v)) {
+                              storeState.updateExpressionStyle(activeStyleExpr.id, {
+                                paramRangeV: [Math.min(curRangeV[0], v - 0.1), v],
+                              });
+                            }
+                          }}
+                          class="w-full h-6 px-1 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  );
+                })()}
+              </div>
+            );
+          })()}
         </FloatingPopover>
       )}
 

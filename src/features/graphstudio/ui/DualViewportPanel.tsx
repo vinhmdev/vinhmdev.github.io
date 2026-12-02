@@ -50,6 +50,8 @@ import type {
   WhiteboardTool,
 } from '../types/state';
 import { t } from '../scripts/i18n-client';
+import { DEFAULT_VIEWPORT_3D } from '../renderers/math3d/three-types';
+import { Math3DViewport } from './Math3DViewport';
 import {
   IconCursor,
   IconEraser,
@@ -69,6 +71,7 @@ interface DualViewportProps {
   leftCanvasRef: RefObject<HTMLCanvasElement | null>;
   rightGlCanvasRef: RefObject<HTMLCanvasElement | null>;
   rightOverlayCanvasRef: RefObject<HTMLCanvasElement | null>;
+  rightMath3DCanvasRef?: RefObject<HTMLCanvasElement | null>;
 }
 
 const WHITEBOARD_COLORS = ['#f97316', '#3b82f6', '#10b981', '#ef4444', '#a855f7'];
@@ -85,7 +88,10 @@ export function DualViewportPanel({
   leftCanvasRef,
   rightGlCanvasRef,
   rightOverlayCanvasRef,
+  rightMath3DCanvasRef,
 }: DualViewportProps): JSX.Element {
+  const internalMath3DCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const effectiveMath3DCanvasRef = rightMath3DCanvasRef ?? internalMath3DCanvasRef;
   const {
     graph,
     curves,
@@ -279,17 +285,19 @@ export function DualViewportPanel({
     }
   }, [showLeft, graph.lock1to1, graph.leftViewport, leftSize.width, leftSize.height]);
 
-  // Initialize or re-bind WebGL2 renderer whenever rightGlCanvas mounts
+  // Initialize or re-bind WebGL2 renderer whenever rightGlCanvas mounts/unmounts (e.g. math_3d <-> loss_surface)
   useEffect(() => {
     const glCanvas = rightGlCanvasRef.current;
-    if (glCanvas && glCanvasBoundRef.current !== glCanvas) {
-      glRendererRef.current = new WebGL2SurfaceRenderer(glCanvas, 128);
-      glCanvasBoundRef.current = glCanvas;
-    } else if (!glCanvas) {
+    if (showRight && graph.rightViewportMode !== 'math_3d' && glCanvas) {
+      if (glCanvasBoundRef.current !== glCanvas) {
+        glRendererRef.current = new WebGL2SurfaceRenderer(glCanvas, 128);
+        glCanvasBoundRef.current = glCanvas;
+      }
+    } else {
       glRendererRef.current = null;
       glCanvasBoundRef.current = null;
     }
-  }, [showRight, rightGlCanvasRef.current]);
+  }, [showRight, graph.rightViewportMode]);
 
   // Render Left 2D Canvas on every state/worker/resize/whiteboard update
   useEffect(() => {
@@ -351,6 +359,7 @@ export function DualViewportPanel({
 
   // Render Right Viewport (WebGL2 3D Loss Surface + 2D Overlay OR Specialized Phase 5 Canvas)
   useEffect(() => {
+    if (graph.rightViewportMode === 'math_3d') return;
     const overlay = rightOverlayCanvasRef.current;
     if (!overlay || !showRight) return;
 
@@ -1094,6 +1103,16 @@ export function DualViewportPanel({
               !showLeft ? 'md:col-span-2' : ''
             }`}
           >
+            {graph.rightViewportMode === 'math_3d' ? (
+              <Math3DViewport
+                storeState={storeState}
+                isDark={isDark}
+                width={rightSize.width}
+                height={rightSize.height}
+                dpr={dpr}
+                canvasRef={effectiveMath3DCanvasRef}
+              />
+            ) : (
             <div class="absolute inset-0 overflow-hidden">
             <canvas
               ref={rightGlCanvasRef}
@@ -1373,6 +1392,7 @@ export function DualViewportPanel({
               }}
             />
             </div>
+            )}
 
             {/* Top-Left Live Train/Test Loss Badges & Compact 3D Options Menu [FR-4.1, FR-4.3] */}
             <div class="absolute top-2 left-2 right-2 z-20 flex items-start justify-between gap-1.5 pointer-events-none text-[11px]">
@@ -1472,6 +1492,7 @@ export function DualViewportPanel({
                         }
                         class="h-7 px-2 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 font-medium"
                       >
+                        <option value="math_3d">{t('right_mode_math_3d')}</option>
                         <option value="loss_surface">{t('right_mode_surface')}</option>
                         <option value="softmax_simplex">{t('right_mode_simplex')}</option>
                         <option value="roc_curve">{t('right_mode_roc')}</option>
@@ -1479,6 +1500,104 @@ export function DualViewportPanel({
                         <option value="mlp_grid_warp">{t('right_mode_mlp')}</option>
                       </select>
                     </label>
+
+                    {graph.rightViewportMode === 'math_3d' && (() => {
+                      const b3 = graph.viewport3D ?? DEFAULT_VIEWPORT_3D;
+                      const updateBound = (
+                        key: keyof typeof b3,
+                        raw: string
+                      ): void => {
+                        const val = Number(raw);
+                        if (!Number.isFinite(val)) return;
+                        const next = { ...b3, [key]: val };
+                        if (next.xMax <= next.xMin) next.xMax = next.xMin + 1;
+                        if (next.yMax <= next.yMin) next.yMax = next.yMin + 1;
+                        if (next.zMax <= next.zMin) next.zMax = next.zMin + 1;
+                        storeState.setViewport3D(next);
+                      };
+                      return (
+                        <div class="flex flex-col gap-2 pt-1 border-t border-neutral-200 dark:border-neutral-800">
+                          <div class="flex flex-col gap-1">
+                            <label class="flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={graph.show3DAxes !== false}
+                                onChange={(e) =>
+                                  storeState.setMath3DFlags({
+                                    show3DAxes: (e.target as HTMLInputElement).checked,
+                                  })
+                                }
+                              />
+                              <span>{t('math3d_show_axes')}</span>
+                            </label>
+                            <label class="flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={graph.show3DBox !== false}
+                                onChange={(e) =>
+                                  storeState.setMath3DFlags({
+                                    show3DBox: (e.target as HTMLInputElement).checked,
+                                  })
+                                }
+                              />
+                              <span>{t('math3d_show_box')}</span>
+                            </label>
+                            <label class="flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={graph.show3DGrid !== false}
+                                onChange={(e) =>
+                                  storeState.setMath3DFlags({
+                                    show3DGrid: (e.target as HTMLInputElement).checked,
+                                  })
+                                }
+                              />
+                              <span>{t('math3d_show_grid')}</span>
+                            </label>
+                          </div>
+
+                          <div class="flex flex-col gap-1 pt-1 border-t border-neutral-200 dark:border-neutral-800">
+                            <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                              {t('math3d_domain_bounds')}
+                            </span>
+                            {(
+                              [
+                                { axis: 'X', minKey: 'xMin', maxKey: 'xMax' },
+                                { axis: 'Y', minKey: 'yMin', maxKey: 'yMax' },
+                                { axis: 'Z', minKey: 'zMin', maxKey: 'zMax' },
+                              ] as const
+                            ).map((row) => (
+                              <div
+                                key={row.axis}
+                                class="grid grid-cols-[18px_1fr_1fr] items-center gap-1 font-mono text-[11px]"
+                              >
+                                <span class="font-bold text-neutral-500">{row.axis}</span>
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  value={b3[row.minKey]}
+                                  aria-label={`${row.axis} min`}
+                                  onChange={(e) =>
+                                    updateBound(row.minKey, (e.target as HTMLInputElement).value)
+                                  }
+                                  class="w-full h-6 px-1.5 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
+                                />
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  value={b3[row.maxKey]}
+                                  aria-label={`${row.axis} max`}
+                                  onChange={(e) =>
+                                    updateBound(row.maxKey, (e.target as HTMLInputElement).value)
+                                  }
+                                  class="w-full h-6 px-1.5 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {graph.rightViewportMode === 'loss_surface' && (
                       <>

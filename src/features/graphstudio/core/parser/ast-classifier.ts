@@ -18,6 +18,7 @@ import type {
   ClassifiedAST,
   ClassifiedSymbol,
   LibraryFunctionEntry,
+  MathExprPlotKind,
   MathJsonExpr,
   ParamDomainMode,
   SymbolRole,
@@ -392,11 +393,17 @@ const DEFAULT_POSITIVE_SCALAR_SYMBOLS = new Set([
   'delta',
 ]);
 
+export interface ClassifyExpressionOptions {
+  /** When true (e.g. active 3D Math viewport), bare f(x, y) and F(x, y) = 0 infer 3D plots */
+  prefer3D?: boolean;
+}
+
 export function classifyLatexExpression(
   rawLatex: string,
   overrides: Record<string, SymbolRole> = {},
   userFunctions?: UserFunctionRegistry,
-  unlockedSymbols?: ReadonlySet<string>
+  unlockedSymbols?: ReadonlySet<string>,
+  options?: ClassifyExpressionOptions
 ): ClassifiedAST {
   const resolvedUserFunctions = userFunctions ?? getDefaultUserFunctionRegistry();
   const sigPreview = extractFunctionSignature(rawLatex);
@@ -472,12 +479,125 @@ export function classifyLatexExpression(
     }
   }
 
-  const stabilizedExpr = applyStabilityPass(parsed.expr, {
+  const formalParams = parsed.signature?.formalParams ?? [];
+  const leadingFormalParam = formalParams[0];
+
+  function collectLeafSymbols(node: MathJsonExpr, out: Set<string>): void {
+    if (typeof node === 'string') {
+      out.add(node);
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (let i = 1; i < node.length; i++) {
+        collectLeafSymbols(node[i], out);
+      }
+    }
+  }
+
+  const rawLeafSyms = new Set<string>();
+  collectLeafSymbols(parsed.expr, rawLeafSyms);
+
+  // Detect 3D plot kinds (vector_3d, parametric_surface_3d, parametric_curve_3d, point_3d, implicit_3d, explicit_3d)
+  let plotKind: MathExprPlotKind = 'curve_2d';
+  let isImplicitRelation = false;
+  let isVector3D = false;
+  let explicitIndepVars: string[] | null = null;
+  let tupleComponents: MathJsonExpr[] | undefined;
+  let exprForStabilize: MathJsonExpr = parsed.expr;
+
+  if (
+    Array.isArray(parsed.expr) &&
+    parsed.expr[0] === 'Vector3D' &&
+    parsed.expr.length === 4
+  ) {
+    plotKind = 'vector_3d';
+    isVector3D = true;
+    explicitIndepVars = [];
+    tupleComponents = [
+      applyStabilityPass(parsed.expr[1], { unlockedSymbols: effectiveUnlocked }),
+      applyStabilityPass(parsed.expr[2], { unlockedSymbols: effectiveUnlocked }),
+      applyStabilityPass(parsed.expr[3], { unlockedSymbols: effectiveUnlocked }),
+    ];
+  } else if (
+    Array.isArray(parsed.expr) &&
+    parsed.expr[0] === 'Tuple' &&
+    parsed.expr.length === 4
+  ) {
+    tupleComponents = [
+      applyStabilityPass(parsed.expr[1], { unlockedSymbols: effectiveUnlocked }),
+      applyStabilityPass(parsed.expr[2], { unlockedSymbols: effectiveUnlocked }),
+      applyStabilityPass(parsed.expr[3], { unlockedSymbols: effectiveUnlocked }),
+    ];
+    if (parsed.isVectorAssignment) {
+      plotKind = 'vector_3d';
+      isVector3D = true;
+      explicitIndepVars = [];
+    } else if (formalParams.length === 2) {
+      plotKind = 'parametric_surface_3d';
+      explicitIndepVars = [formalParams[0], formalParams[1]];
+    } else if (rawLeafSyms.has('u') && rawLeafSyms.has('v')) {
+      plotKind = 'parametric_surface_3d';
+      explicitIndepVars = ['u', 'v'];
+    } else if (rawLeafSyms.has('theta') && rawLeafSyms.has('phi')) {
+      plotKind = 'parametric_surface_3d';
+      explicitIndepVars = ['theta', 'phi'];
+    } else if (formalParams.length === 1) {
+      plotKind = 'parametric_curve_3d';
+      explicitIndepVars = [formalParams[0]];
+    } else if (rawLeafSyms.has('t')) {
+      plotKind = 'parametric_curve_3d';
+      explicitIndepVars = ['t'];
+    } else if (rawLeafSyms.has('u')) {
+      plotKind = 'parametric_curve_3d';
+      explicitIndepVars = ['u'];
+    } else if (rawLeafSyms.has('theta')) {
+      plotKind = 'parametric_curve_3d';
+      explicitIndepVars = ['theta'];
+    } else {
+      plotKind = 'point_3d';
+      explicitIndepVars = [];
+    }
+  } else if (
+    Array.isArray(parsed.expr) &&
+    parsed.expr[0] === 'Equal' &&
+    parsed.expr.length === 3
+  ) {
+    const hasSpatialImplicit =
+      (rawLeafSyms.has('z') &&
+        (rawLeafSyms.has('x') ||
+          rawLeafSyms.has('y') ||
+          Array.isArray(parsed.expr[1]) ||
+          Array.isArray(parsed.expr[2]))) ||
+      (options?.prefer3D === true && rawLeafSyms.has('x') && rawLeafSyms.has('y'));
+    if (hasSpatialImplicit) {
+      plotKind = 'implicit_3d';
+      isImplicitRelation = true;
+      explicitIndepVars = ['x', 'y', 'z'];
+      exprForStabilize = ['Subtract', parsed.expr[1], parsed.expr[2]];
+    }
+  } else {
+    const isExplicitZ =
+      (parsed.signature?.name === 'z' && formalParams.length === 0) ||
+      (formalParams.length === 2 && formalParams[0] === 'x' && formalParams[1] === 'y') ||
+      (options?.prefer3D === true &&
+        parsed.signature?.name !== 'y' &&
+        rawLeafSyms.has('x') &&
+        rawLeafSyms.has('y') &&
+        overrides['x'] !== 'param' &&
+        overrides['x'] !== 'hyperparam' &&
+        overrides['y'] !== 'param' &&
+        overrides['y'] !== 'hyperparam');
+    if (isExplicitZ) {
+      plotKind = 'explicit_3d';
+      explicitIndepVars = ['x', 'y'];
+    }
+  }
+
+  const stabilizedExpr = applyStabilityPass(exprForStabilize, {
     unlockedSymbols: effectiveUnlocked,
   });
   const symbolMap = new Map<string, ClassifiedSymbol>();
-  const formalParams = parsed.signature?.formalParams ?? [];
-  const leadingFormalParam = formalParams[0];
+  const protectedIndepVars = new Set<string>(explicitIndepVars ?? []);
 
   const domainRestrictedSymbols = new Map<
     string,
@@ -580,17 +700,6 @@ export function classifyLatexExpression(
       }
     }
   }
-  function collectLeafSymbols(node: MathJsonExpr, out: Set<string>): void {
-    if (typeof node === 'string') {
-      out.add(node);
-      return;
-    }
-    if (Array.isArray(node)) {
-      for (let i = 1; i < node.length; i++) {
-        collectLeafSymbols(node[i], out);
-      }
-    }
-  }
   scanDomainRestrictions(stabilizedExpr);
 
   function resolveBoundConfig(symName: string) {
@@ -635,9 +744,12 @@ export function classifyLatexExpression(
     if (typeof node === 'string') {
       const boundInfo = resolveBoundConfig(node);
       let role = classifySymbolRole(node, overrides);
-      // If the expression defines a formal function f(t) = ... or Attention(Q, K, V) = ...,
-      // the first formal parameter acts as the primary independent axis variable unless overridden
-      if (!overrides[node] && leadingFormalParam && node === leadingFormalParam) {
+      // Independent 3D spatial/parametric variables (x, y, z, t, u, v) remain data_var unless overridden
+      if (!overrides[node] && protectedIndepVars.has(node)) {
+        role = 'data_var';
+      } else if (!overrides[node] && leadingFormalParam && node === leadingFormalParam) {
+        // If the expression defines a formal function f(t) = ... or Attention(Q, K, V) = ...,
+        // the first formal parameter acts as the primary independent axis variable unless overridden
         role = 'data_var';
       } else if (
         !overrides[node] &&
@@ -699,12 +811,13 @@ export function classifyLatexExpression(
     leadingFormalParam ??
     'x';
 
-  // Any secondary data_var that is NOT the primary plot variable (e.g. y in f(x, y) = x + y)
+  // Any secondary data_var that is NOT the primary plot variable (and NOT a protected 3D independent var)
   // is demoted to 'param' (unless explicitly overridden as 'data_var') so it receives a slider
   for (const sym of symbols) {
     if (
       sym.role === 'data_var' &&
       sym.name !== primaryVar &&
+      !protectedIndepVars.has(sym.name) &&
       overrides[sym.name] !== 'data_var'
     ) {
       const boundInfo = resolveBoundConfig(sym.name);
@@ -725,6 +838,22 @@ export function classifyLatexExpression(
     }
   }
 
+  // For 3D points/vectors, x/y/z aren't spatial axes—they behave like slider params if present as symbols
+  if (plotKind === 'point_3d' || plotKind === 'vector_3d') {
+    for (const sym of symbols) {
+      if (sym.role === 'data_var' && overrides[sym.name] !== 'data_var') {
+        sym.role = 'param';
+        const bounds = getDefaultSliderBounds(sym.name, 'param', domainRestrictedSymbols.get(sym.name));
+        sym.defaultMin = bounds.min;
+        sym.defaultMax = bounds.max;
+        sym.defaultStep = bounds.step;
+        sym.defaultValue = bounds.defaultValue;
+      }
+    }
+  }
+
+  const independentVars = explicitIndepVars ?? [primaryVar];
+
   return {
     rawLatex,
     valid: true,
@@ -732,9 +861,13 @@ export function classifyLatexExpression(
     stabilizedExpr,
     symbols,
     primaryVar,
-    isImplicitRelation: false,
+    isImplicitRelation,
     signature: parsed.signature,
     calledFunctions: parsed.calledFunctions,
+    plotKind,
+    independentVars,
+    ...(tupleComponents ? { tupleComponents } : {}),
+    ...(isVector3D ? { isVector3D: true } : {}),
   };
 }
 

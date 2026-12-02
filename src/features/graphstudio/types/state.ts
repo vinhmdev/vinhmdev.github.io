@@ -34,13 +34,50 @@ export interface WhiteboardStroke {
 /** Mobile responsive active tab (< 1024px) */
 export type MobileTabMode = 'data' | 'loss' | 'split';
 
-/** Specialized Right Viewport modes for Phase 3 & Phase 5 templates */
+/** Specialized Right Viewport modes for Math 3D & ML templates */
 export type RightViewportMode =
+  | 'math_3d'
   | 'loss_surface'
   | 'softmax_simplex'
   | 'roc_curve'
   | 'svm_feature_3d'
   | 'mlp_grid_warp';
+
+export type SurfaceShadingMode = 'solid' | 'heightmap' | 'wireframe';
+
+export interface Viewport3DBounds {
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  zMin: number;
+  zMax: number;
+}
+
+export interface Math3DCameraState {
+  /** Camera position in Math Z-up coordinates [x, y, z] */
+  position: [number, number, number];
+  /** Orbit target in Math Z-up coordinates [x, y, z] */
+  target: [number, number, number];
+  projection: 'perspective' | 'orthographic';
+}
+
+export interface Math3DProbeState {
+  exprId: string;
+  label?: string;
+  color: string;
+  /** Point in Math Z-up coordinates */
+  x: number;
+  y: number;
+  z: number;
+  /** Unit normal in Math Z-up coordinates */
+  nx: number;
+  ny: number;
+  nz: number;
+  /** Partial derivatives for explicit surfaces z = f(x, y) */
+  dzdx?: number;
+  dzdy?: number;
+}
 
 /** URL Hash routing session state machine to prevent overwriting E2EE / Gallery links */
 export type HashSessionMode = 'local_url' | 'cloud_e2ee' | 'public_gallery';
@@ -88,6 +125,18 @@ export interface ExpressionItem {
    * Absent means `'plot'` so persisted states from older versions keep their meaning.
    */
   kind?: ExpressionKind;
+  /** Optional 3D surface opacity in [0.1, 1.0] (default: 0.85) */
+  surfaceOpacity?: number;
+  /** Optional 3D surface shading mode ('solid' | 'heightmap' | 'wireframe') */
+  surfaceShading?: SurfaceShadingMode;
+  /** Optional 3D contour lines overlay toggle (default: true) */
+  showContours?: boolean;
+  /** Optional 3D surface grid/wireframe overlay toggle (default: true) */
+  showWireframe?: boolean;
+  /** Optional primary parameter range [tMin, tMax] or [uMin, uMax] for parametric curves/surfaces */
+  paramRange?: [number, number];
+  /** Optional secondary parameter range [vMin, vMax] for parametric surfaces */
+  paramRangeV?: [number, number];
 }
 
 export type ExpressionKind = 'plot' | 'note';
@@ -206,6 +255,18 @@ export interface GraphStateV2 {
   optimizerRace: OptimizerRaceConfig;
   probeX: number | null;
   hoveredDataPointId: string | null;
+  /** Math 3D domain bounding box (default: [-5, 5]^3) */
+  viewport3D?: Viewport3DBounds;
+  /** Math 3D camera state (Math Z-up convention) */
+  camera3D?: Math3DCameraState;
+  /** Show 3D coordinate axes + tick labels (default: true) */
+  show3DAxes?: boolean;
+  /** Show 3D bounding box wireframe (default: true) */
+  show3DBox?: boolean;
+  /** Show z = 0 reference grid plane (default: true) */
+  show3DGrid?: boolean;
+  /** Enable interactive 3D raycast surface probe & tangent plane (default: false) */
+  show3DProbe?: boolean;
 }
 
 /** Computed geometry packet returned from Worker to Main Thread */
@@ -226,3 +287,89 @@ export interface CurveRenderPacket {
   pois: PointOfInterest[];
   errorMessage?: string;
 }
+
+/** 3D Surface mesh packet (explicit z=f(x,y), parametric (x,y,z)(u,v), or implicit F(x,y,z)=0) */
+export interface Math3DSurfacePacket {
+  kind: 'surface';
+  exprId: string;
+  label?: string;
+  color: string;
+  visible: boolean;
+  opacity: number;
+  shading: SurfaceShadingMode;
+  showContours: boolean;
+  showWireframe: boolean;
+  /** Flat [x, y, z, ...] vertices in Math Z-up coordinates */
+  positions: Float32Array;
+  /** Flat [nx, ny, nz, ...] unit normals in Math Z-up coordinates */
+  normals: Float32Array;
+  /** Triangle indices */
+  indices: Uint32Array;
+  /** Optional parametric/grid UV coordinates [u, v, ...] for crisp fwidth() grid lines */
+  uvs?: Float32Array;
+  zMin: number;
+  zMax: number;
+  /** Symbolic partial derivative ∂z/∂x LaTeX (explicit surfaces) */
+  partialDxLatex?: string;
+  /** Symbolic partial derivative ∂z/∂y LaTeX (explicit surfaces) */
+  partialDyLatex?: string;
+  /** True when the source expression is an explicit z = f(x, y) surface */
+  isExplicit?: boolean;
+  errorMessage?: string;
+}
+
+/** 3D Curve polyline packet (parametric 3D curves or 2D curves lifted onto z = 0) */
+export interface Math3DCurvePacket {
+  kind: 'curve';
+  exprId: string;
+  label?: string;
+  color: string;
+  visible: boolean;
+  lineWidth: number;
+  /** Interleaved [x, y, z, ...] in Math Z-up coordinates with NaN, NaN, NaN breaks */
+  positions: Float32Array;
+  errorMessage?: string;
+}
+
+/** 3D Point packet */
+export interface Math3DPointPacket {
+  kind: 'point';
+  exprId: string;
+  label?: string;
+  color: string;
+  visible: boolean;
+  /** Position in Math Z-up coordinates */
+  position: [number, number, number];
+  errorMessage?: string;
+}
+
+/** 3D Vector arrow packet */
+export interface Math3DVectorPacket {
+  kind: 'vector';
+  exprId: string;
+  label?: string;
+  color: string;
+  visible: boolean;
+  /** Tail in Math Z-up coordinates */
+  origin: [number, number, number];
+  /** Tip / displacement vector in Math Z-up coordinates */
+  direction: [number, number, number];
+  errorMessage?: string;
+}
+
+/** 3D Error packet */
+export interface Math3DErrorPacket {
+  kind: 'error';
+  exprId: string;
+  label?: string;
+  color: string;
+  visible: boolean;
+  errorMessage: string;
+}
+
+export type Math3DRenderPacket =
+  | Math3DSurfacePacket
+  | Math3DCurvePacket
+  | Math3DPointPacket
+  | Math3DVectorPacket
+  | Math3DErrorPacket;

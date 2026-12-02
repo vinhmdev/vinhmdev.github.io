@@ -108,6 +108,9 @@ export const ML_FUNCTION_HEADS: Record<string, string> = {
   sum: 'Sum',
   prod: 'Product',
   product: 'Product',
+  // 3D Vector constructor: vec(x, y, z)
+  vec: 'Vector3D',
+  vector: 'Vector3D',
 };
 
 /**
@@ -338,6 +341,8 @@ export const KNOWN_SYMBOLS = new Set([
   'k',
   'n',
   't',
+  'u',
+  'v',
   'e',
   'pi',
   'ExponentialE',
@@ -406,12 +411,22 @@ function normalizeSingleSymbolName(rawSym: string): string {
  * - `\operatorname{Attention}(Q, K, V) = ...` -> `{ name: 'Attention', formalParams: ['Q', 'K', 'V'], rawHeader: 'Attention(Q, K, V)' }`
  * - `y = 2x + 1` -> `{ name: 'y', formalParams: [], rawHeader: 'y' }`
  */
+export function isVectorLhsAssignment(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  const eqIdx = findTopLevelAssignmentEquals(s);
+  if (eqIdx <= 0) return false;
+  const lhs = s.slice(0, eqIdx).trim();
+  return /^\\vec\s*\{\s*[a-zA-Z][a-zA-Z0-9_]*\s*\}$/.test(lhs);
+}
+
 export function extractFunctionSignature(raw: string): FunctionSignature | null {
   const s = raw.trim();
   if (!s) return null;
-  // Unwrap \operatorname{Name}, \text{Name}, \mathrm{Name}, \hat{y}, \mathcal{L} before finding top-level =
+  // Unwrap \operatorname{Name}, \text{Name}, \mathrm{Name}, \vec{Name}, \hat{y}, \mathcal{L} before finding top-level =
   const preUnwrapped = s
     .replace(/\\(?:text|operatorname|mathrm)\s*\{\s*([a-zA-Z0-9_\s-]+)\s*\}/g, '$1')
+    .replace(/\\vec\s*\{\s*([a-zA-Z][a-zA-Z0-9_]*)\s*\}/g, '$1')
     .replace(/_\{([a-zA-Z0-9_]+)\}/g, '_$1');
   const eqIdx = findTopLevelAssignmentEquals(preUnwrapped);
   if (eqIdx <= 0) return null;
@@ -435,8 +450,30 @@ export function extractFunctionSignature(raw: string): FunctionSignature | null 
           .filter((p) => p.length > 0)
       : [];
 
+  // Treat self-referencing or 3D implicit spatial equations as implicit F(x,y,z)=0 instead of stripping LHS:
+  // - `z = ... z ...` (e.g. `z = x^2 + y^2 + z^2`)
+  // - `y = ... z ...` or `y = ... y ...` (e.g. `y = x^2 + z^2`, `y = sin(x) + y^2`)
+  // - `x = ... x/y/z ...` (e.g. `x = y^2 + z^2`, `x = y^2`)
+  if (formalParams.length === 0) {
+    const hasVar = (v: string): boolean =>
+      new RegExp(`(?<![a-zA-Z0-9_\\\\])${v}(?![a-zA-Z0-9_])`).test(rhs);
+    if (fnName === 'z' && hasVar('z')) {
+      return null;
+    }
+    if (fnName === 'y' && (hasVar('z') || hasVar('y'))) {
+      return null;
+    }
+    if (fnName === 'x' && (hasVar('x') || hasVar('y') || hasVar('z'))) {
+      return null;
+    }
+  }
+
   const rawHeader =
-    formalParams.length > 0 ? `${fnName}(${formalParams.join(', ')})` : fnName;
+    formalParams.length > 0
+      ? `${fnName}(${formalParams.join(', ')})`
+      : isVectorLhsAssignment(s)
+        ? `\\vec{${fnName}}`
+        : fnName;
 
   return {
     name: fnName,
@@ -996,7 +1033,9 @@ function tokenize(
           curr.value === 'y' ||
           curr.value === 'r' ||
           curr.value === 'x_1' ||
-          curr.value === 'x_2');
+          curr.value === 'x_2' ||
+          ((curr.value === 'z' || curr.value === 'u' || curr.value === 'v') &&
+            !resolveUserFunction(curr.value, userFunctions)));
       const isFnCall = curr.type === 'id' && next.type === 'lparen' && !isDataVar;
       if (!isFnCall) {
         out.push({ type: 'op', value: '*', pos: curr.pos });
@@ -1167,6 +1206,7 @@ export interface ParseResult {
   tokenToLatexMap?: Record<string, string>;
   calledFunctions?: string[];
   boundParamConfigs?: Record<string, BoundParamConfigInfo>;
+  isVectorAssignment?: boolean;
   errorMessage?: string;
   errorOffset?: number;
 }
@@ -1380,6 +1420,18 @@ export function parseLatexToMathJson(
       if (tok.type === 'lparen') {
         consume();
         const inner = parseLogicOr();
+        if (peek()?.type === 'comma') {
+          const tupleItems: MathJsonExpr[] = [inner];
+          while (peek()?.type === 'comma') {
+            consume();
+            tupleItems.push(parseLogicOr());
+          }
+          if (peek()?.type !== 'rparen') {
+            throw new Error(`Missing closing parenthesis ')' near position ${tok.pos}`);
+          }
+          consume();
+          return ['Tuple', ...tupleItems];
+        }
         if (peek()?.type !== 'rparen') {
           throw new Error(`Missing closing parenthesis ')' near position ${tok.pos}`);
         }
@@ -1518,6 +1570,7 @@ export function parseLatexToMathJson(
 
     // Touch ComputeEngine singleton to ensure Cortex dictionary compatibility
     getComputeEngine();
+    const isVectorAssignment = isVectorLhsAssignment(trimmed);
     return {
       valid: true,
       expr: ast,
@@ -1527,6 +1580,7 @@ export function parseLatexToMathJson(
         calledFunctionsSet.size > 0 ? Array.from(calledFunctionsSet) : undefined,
       boundParamConfigs:
         Object.keys(boundParamConfigs).length > 0 ? boundParamConfigs : undefined,
+      ...(isVectorAssignment ? { isVectorAssignment: true } : {}),
     };
   } catch (err) {
     return {

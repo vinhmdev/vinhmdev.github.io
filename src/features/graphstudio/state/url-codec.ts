@@ -25,6 +25,7 @@ import type {
   ExpressionItem,
   GraphStateV2,
   LossKind,
+  Math3DCameraState,
   OptimizerLoopMode,
   OptimizerRaceConfig,
   PlaybackSpeed,
@@ -32,8 +33,10 @@ import type {
   RightViewportMode,
   SliderLoopMode,
   SliderState,
+  SurfaceShadingMode,
   ViewMode,
   Viewport2DBounds,
+  Viewport3DBounds,
 } from '../types/state';
 
 export const URL_HASH_PREFIX_V2 = '#v2.dr.';
@@ -131,6 +134,17 @@ interface CompactPayloadV2 {
     PlaybackSpeed?,
     (1 | -1)?,
   ];
+  /** Optional 3D domain viewport bounds: [xMin, xMax, yMin, yMax, zMin, zMax] */
+  v3?: [number, number, number, number, number, number];
+  /** Optional 3D camera state: [px, py, pz, tx, ty, tz, isOrtho(0|1)] */
+  c3?: [number, number, number, number, number, number, 0 | 1];
+  /** Optional 3D scene flags bitmask: axes(1) | box(2) | grid(4) | probe(8) */
+  f3?: number;
+  /** Optional per-expression 3D style map keyed by exprId: [opacity?, shading?, bitFlags(contours|wireframe<<1)?, paramRange?, paramRangeV?] */
+  e3?: Record<
+    string,
+    [number?, SurfaceShadingMode?, number?, [number, number]?, [number, number]?]
+  >;
 }
 
 function isSameParamConfigs(
@@ -336,6 +350,66 @@ export function packStateToCompactV2(state: GraphStateV2): CompactPayloadV2 {
           race.lrSchedule,
         ];
 
+  const e3Map: NonNullable<CompactPayloadV2['e3']> = {};
+  let hasE3 = false;
+  for (const item of state.expressions) {
+    const has3DProps =
+      item.surfaceOpacity !== undefined ||
+      item.surfaceShading !== undefined ||
+      item.showContours !== undefined ||
+      item.showWireframe !== undefined ||
+      item.paramRange !== undefined ||
+      item.paramRangeV !== undefined;
+    if (has3DProps) {
+      hasE3 = true;
+      const bFlags =
+        (item.showContours !== false ? 1 : 0) |
+        (item.showWireframe !== false ? 2 : 0);
+      e3Map[item.id] = [
+        item.surfaceOpacity !== undefined ? num4(item.surfaceOpacity) : undefined,
+        item.surfaceShading,
+        bFlags,
+        item.paramRange ? [num4(item.paramRange[0]), num4(item.paramRange[1])] : undefined,
+        item.paramRangeV ? [num4(item.paramRangeV[0]), num4(item.paramRangeV[1])] : undefined,
+      ];
+    }
+  }
+
+  const v3: CompactPayloadV2['v3'] = state.viewport3D
+    ? [
+        num4(state.viewport3D.xMin),
+        num4(state.viewport3D.xMax),
+        num4(state.viewport3D.yMin),
+        num4(state.viewport3D.yMax),
+        num4(state.viewport3D.zMin),
+        num4(state.viewport3D.zMax),
+      ]
+    : undefined;
+
+  const c3: CompactPayloadV2['c3'] = state.camera3D
+    ? [
+        num4(state.camera3D.position[0]),
+        num4(state.camera3D.position[1]),
+        num4(state.camera3D.position[2]),
+        num4(state.camera3D.target[0]),
+        num4(state.camera3D.target[1]),
+        num4(state.camera3D.target[2]),
+        state.camera3D.projection === 'orthographic' ? 1 : 0,
+      ]
+    : undefined;
+
+  const hasCustom3DFlags =
+    state.show3DAxes !== undefined ||
+    state.show3DBox !== undefined ||
+    state.show3DGrid !== undefined ||
+    state.show3DProbe !== undefined;
+  const f3 = hasCustom3DFlags
+    ? (state.show3DAxes !== false ? 1 : 0) |
+      (state.show3DBox !== false ? 2 : 0) |
+      (state.show3DGrid !== false ? 4 : 0) |
+      (state.show3DProbe === true ? 8 : 0)
+    : undefined;
+
   return {
     v: 2,
     m: [
@@ -374,6 +448,10 @@ export function packStateToCompactV2(state: GraphStateV2): CompactPayloadV2 {
       ? state.functionLibrary
       : undefined,
     r: rTuple,
+    ...(v3 ? { v3 } : {}),
+    ...(c3 ? { c3 } : {}),
+    ...(f3 !== undefined ? { f3 } : {}),
+    ...(hasE3 ? { e3: e3Map } : {}),
   };
 }
 
@@ -407,6 +485,8 @@ export function unpackCompactV2ToState(
             : styleBits === 192
               ? 'solid'
               : undefined;
+      const e3 = compact.e3?.[id];
+      const e3Flags = e3?.[2];
       return {
         id,
         latex,
@@ -420,6 +500,20 @@ export function unpackCompactV2ToState(
         ...(lineStyle ? { lineStyle } : {}),
         ...(typeof lineWidth === 'number' ? { lineWidth } : {}),
         label: label || undefined,
+        ...(typeof e3?.[0] === 'number' ? { surfaceOpacity: e3[0] } : {}),
+        ...(e3?.[1] ? { surfaceShading: e3[1] } : {}),
+        ...(typeof e3Flags === 'number'
+          ? {
+              showContours: (e3Flags & 1) !== 0,
+              showWireframe: (e3Flags & 2) !== 0,
+            }
+          : {}),
+        ...(Array.isArray(e3?.[3]) && e3[3].length === 2
+          ? { paramRange: [e3[3][0], e3[3][1]] as [number, number] }
+          : {}),
+        ...(Array.isArray(e3?.[4]) && e3[4].length === 2
+          ? { paramRangeV: [e3[4][0], e3[4][1]] as [number, number] }
+          : {}),
       };
     }
   );
@@ -523,6 +617,29 @@ export function unpackCompactV2ToState(
   const r = compact.r;
   const rFlags = r ? r[4] : 15 | 32;
 
+  const viewport3D: Viewport3DBounds | undefined =
+    Array.isArray(compact.v3) && compact.v3.length === 6
+      ? {
+          xMin: compact.v3[0],
+          xMax: compact.v3[1],
+          yMin: compact.v3[2],
+          yMax: compact.v3[3],
+          zMin: compact.v3[4],
+          zMax: compact.v3[5],
+        }
+      : undefined;
+
+  const camera3D: Math3DCameraState | undefined =
+    Array.isArray(compact.c3) && compact.c3.length === 7
+      ? {
+          position: [compact.c3[0], compact.c3[1], compact.c3[2]],
+          target: [compact.c3[3], compact.c3[4], compact.c3[5]],
+          projection: compact.c3[6] === 1 ? 'orthographic' : 'perspective',
+        }
+      : undefined;
+
+  const f3 = compact.f3;
+
   return {
     ...fallbackBase,
     v: 2,
@@ -546,6 +663,16 @@ export function unpackCompactV2ToState(
     symbolOverrides: compact.o ?? {},
     surfaceParamW1: compact.sp?.[0],
     surfaceParamW2: compact.sp?.[1],
+    ...(viewport3D ? { viewport3D } : {}),
+    ...(camera3D ? { camera3D } : {}),
+    ...(typeof f3 === 'number'
+      ? {
+          show3DAxes: (f3 & 1) !== 0,
+          show3DBox: (f3 & 2) !== 0,
+          show3DGrid: (f3 & 4) !== 0,
+          show3DProbe: (f3 & 8) !== 0,
+        }
+      : {}),
     functionLibrary:
       compact.fl ??
       fallbackBase.functionLibrary ??

@@ -11,7 +11,9 @@ import {
 } from '../core/parser/ast-classifier';
 import {
   compileJet2Kernel,
+  compileMultivarKernel,
   type CompiledJet2Kernel,
+  type CompiledMultivarKernel,
 } from '../core/calculus/jit-compiler';
 import {
   mathJsonToLatex,
@@ -20,6 +22,12 @@ import {
 } from '../core/calculus/symbolic-diff';
 import { sampleAdaptiveCurve } from '../core/geometry/adaptive-sampler';
 import { extractPointsOfInterest } from '../core/geometry/poi-finder';
+import { meshExplicitSurface } from '../core/geometry3d/explicit-surface-mesher';
+import { meshImplicitSurfaceNets } from '../core/geometry3d/implicit-surface-nets';
+import {
+  meshParametricSurface3D,
+  sampleParametricCurve3D,
+} from '../core/geometry3d/parametric-mesher';
 import {
   computeLossSurfaceAndVectorField,
   evaluateEmpiricalLossAndGrad,
@@ -33,21 +41,41 @@ import {
   runOptimizerRace,
 } from '../core/simulation/optimizers';
 import type {
+  MathExprPlotKind,
   MathJsonExpr,
   ParamDomainMode,
   SymbolRole,
   UserFunctionRegistry,
 } from '../types/math';
-import type { CurveRenderPacket } from '../types/state';
+import type {
+  CurveRenderPacket,
+  Math3DRenderPacket,
+  Viewport3DBounds,
+} from '../types/state';
 import { createDoubleBufferPool } from './double-buffer';
 import type { ComputeJobRequest, ComputeJobResponse } from './protocol';
+
+const DEFAULT_VIEWPORT_3D: Viewport3DBounds = {
+  xMin: -5,
+  xMax: 5,
+  yMin: -5,
+  yMax: 5,
+  zMin: -5,
+  zMax: 5,
+};
 
 interface CachedExpressionEntry {
   latex: string;
   valid: boolean;
   errorMessage?: string;
   primaryVar?: string;
+  plotKind?: MathExprPlotKind;
+  independentVars?: string[];
   kernel?: CompiledJet2Kernel;
+  scalar3DKernel?: CompiledMultivarKernel;
+  tuple3DKernels?: [CompiledMultivarKernel, CompiledMultivarKernel, CompiledMultivarKernel];
+  partialDxLatex?: string;
+  partialDyLatex?: string;
   firstDerivLatex?: string;
   secondDerivLatex?: string;
   paramNames?: string[];
@@ -96,7 +124,8 @@ function getOrCompileExpression(
   symbolOverrides: Record<string, SymbolRole> = {},
   userFunctions?: UserFunctionRegistry,
   fnCacheTag = '',
-  unlockedSymbols?: ReadonlySet<string>
+  unlockedSymbols?: ReadonlySet<string>,
+  prefer3D = false
 ): CachedExpressionEntry {
   const overrideKeys = Object.keys(symbolOverrides);
   const baseKey =
@@ -110,7 +139,8 @@ function getOrCompileExpression(
     unlockedSymbols && unlockedSymbols.size > 0
       ? `~u:${Array.from(unlockedSymbols).sort().join(',')}`
       : '';
-  const cacheKey = `${fnCacheTag ? `${baseKey}@@${fnCacheTag}` : baseKey}${unlockedTag}`;
+  const modeTag = prefer3D ? '~3d' : '';
+  const cacheKey = `${fnCacheTag ? `${baseKey}@@${fnCacheTag}` : baseKey}${unlockedTag}${modeTag}`;
   const existing = kernelCache.get(cacheKey);
   if (existing) return existing;
 
@@ -118,7 +148,8 @@ function getOrCompileExpression(
     latex,
     symbolOverrides,
     userFunctions,
-    unlockedSymbols
+    unlockedSymbols,
+    { prefer3D }
   );
   if (!classified.valid) {
     const invalidEntry: CachedExpressionEntry = {
@@ -130,21 +161,66 @@ function getOrCompileExpression(
     return invalidEntry;
   }
 
-  const kernel = compileJet2Kernel(classified.stabilizedExpr, classified.primaryVar, {
-    unlockedSymbols,
-  });
-  const d1Ast = symbolicDiff(classified.stabilizedExpr, classified.primaryVar);
-  const d2Ast = symbolicSecondDiff(classified.stabilizedExpr, classified.primaryVar);
+  const plotKind: MathExprPlotKind = classified.plotKind ?? 'curve_2d';
+  const indepVars = classified.independentVars ?? [classified.primaryVar];
+  const isTuple3D =
+    (plotKind === 'parametric_curve_3d' ||
+      plotKind === 'parametric_surface_3d' ||
+      plotKind === 'point_3d' ||
+      plotKind === 'vector_3d') &&
+    classified.tupleComponents?.length === 3;
+
+  let kernel: CompiledJet2Kernel | undefined;
+  let scalar3DKernel: CompiledMultivarKernel | undefined;
+  let tuple3DKernels:
+    | [CompiledMultivarKernel, CompiledMultivarKernel, CompiledMultivarKernel]
+    | undefined;
+  let partialDxLatex: string | undefined;
+  let partialDyLatex: string | undefined;
+  let firstDerivLatex: string | undefined;
+  let secondDerivLatex: string | undefined;
+
+  if (isTuple3D && classified.tupleComponents) {
+    const [cx, cy, cz] = classified.tupleComponents;
+    tuple3DKernels = [
+      compileMultivarKernel(cx, indepVars, { unlockedSymbols }),
+      compileMultivarKernel(cy, indepVars, { unlockedSymbols }),
+      compileMultivarKernel(cz, indepVars, { unlockedSymbols }),
+    ];
+  } else if (plotKind === 'explicit_3d') {
+    scalar3DKernel = compileMultivarKernel(classified.stabilizedExpr, ['x', 'y'], {
+      unlockedSymbols,
+    });
+    partialDxLatex = mathJsonToLatex(symbolicDiff(classified.stabilizedExpr, 'x'));
+    partialDyLatex = mathJsonToLatex(symbolicDiff(classified.stabilizedExpr, 'y'));
+    // Also compile 1D kernel (slice y = param) for 2D compatibility if needed
+    kernel = compileJet2Kernel(classified.stabilizedExpr, classified.primaryVar, {
+      unlockedSymbols,
+    });
+  } else if (plotKind === 'implicit_3d') {
+    scalar3DKernel = compileMultivarKernel(classified.stabilizedExpr, ['x', 'y', 'z'], {
+      unlockedSymbols,
+    });
+  } else {
+    kernel = compileJet2Kernel(classified.stabilizedExpr, classified.primaryVar, {
+      unlockedSymbols,
+    });
+    const d1Ast = symbolicDiff(classified.stabilizedExpr, classified.primaryVar);
+    const d2Ast = symbolicSecondDiff(classified.stabilizedExpr, classified.primaryVar);
+    firstDerivLatex = mathJsonToLatex(d1Ast);
+    secondDerivLatex = mathJsonToLatex(d2Ast);
+  }
 
   const paramNames = classified.symbols
     .filter((s) => s.role === 'param')
     .map((s) => s.name);
   const isCustomPredictor =
-    paramNames.length > 2 ||
-    !isCanonicalLinearAst(classified.stabilizedExpr, classified.primaryVar);
+    plotKind === 'curve_2d' &&
+    (paramNames.length > 2 ||
+      !isCanonicalLinearAst(classified.stabilizedExpr, classified.primaryVar));
 
   const paramGradKernels: Record<string, (x: number, params: Record<string, number>) => number> = {};
-  if (isCustomPredictor && paramNames.length > 0) {
+  if (isCustomPredictor && paramNames.length > 0 && kernel) {
     for (const pName of paramNames) {
       const dParamAst = symbolicDiff(classified.stabilizedExpr, pName);
       const pKernel = compileJet2Kernel(dParamAst, classified.primaryVar, {
@@ -172,16 +248,22 @@ function getOrCompileExpression(
     latex,
     valid: true,
     primaryVar: classified.primaryVar,
+    plotKind,
+    independentVars: indepVars,
     kernel,
-    firstDerivLatex: mathJsonToLatex(d1Ast),
-    secondDerivLatex: mathJsonToLatex(d2Ast),
+    scalar3DKernel,
+    tuple3DKernels,
+    partialDxLatex,
+    partialDyLatex,
+    firstDerivLatex,
+    secondDerivLatex,
     paramNames,
     paramGradKernels,
     defaultParamBounds,
     isCustomPredictor,
   };
 
-  if (kernelCache.size > 128) {
+  if (kernelCache.size > 160) {
     const firstKey = kernelCache.keys().next().value;
     if (firstKey) kernelCache.delete(firstKey);
   }
@@ -223,7 +305,13 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
     }
   }
 
+  const isMath3DMode = req.rightViewportMode === 'math_3d';
+  const shouldCompute3D = isMath3DMode && req.viewMode !== 'inference';
+  const prefer3D = shouldCompute3D;
+  const bounds3D = req.viewport3D ?? DEFAULT_VIEWPORT_3D;
+
   const curves: CurveRenderPacket[] = [];
+  const math3DPackets: Math3DRenderPacket[] = [];
   const compiledByExprId = new Map<string, CachedExpressionEntry>();
 
   for (let idx = 0; idx < req.expressions.length; idx++) {
@@ -233,11 +321,12 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
       req.symbolOverrides,
       userFunctions,
       fnCacheTag,
-      unlockedSymbols
+      unlockedSymbols,
+      prefer3D
     );
     compiledByExprId.set(item.id, compiled);
     const resolvedLabel = item.label?.trim() || `f_${idx + 1}(x)`;
-    if (!compiled.valid || !compiled.kernel) {
+    if (!compiled.valid) {
       curves.push({
         exprId: item.id,
         label: resolvedLabel,
@@ -249,18 +338,30 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
         pois: [],
         errorMessage: compiled.errorMessage,
       });
+      if (shouldCompute3D) {
+        math3DPackets.push({
+          kind: 'error',
+          exprId: item.id,
+          label: resolvedLabel,
+          color: item.color,
+          visible: item.visible,
+          errorMessage: compiled.errorMessage ?? 'Invalid expression',
+        });
+      }
       continue;
     }
 
+    const plotKind = compiled.plotKind ?? 'curve_2d';
     const displayLabel =
       item.label?.trim() || `f_${idx + 1}(${compiled.primaryVar ?? 'x'})`;
 
-    if (!item.visible) {
+    // 2D curve evaluation (only for 1D curve_2d expressions)
+    if (!item.visible || plotKind !== 'curve_2d' || !compiled.kernel) {
       curves.push({
         exprId: item.id,
         label: displayLabel,
         color: item.color,
-        visible: false,
+        visible: item.visible && plotKind === 'curve_2d',
         lineStyle: item.lineStyle,
         lineWidth: item.lineWidth,
         primaryVar: compiled.primaryVar,
@@ -269,59 +370,313 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
         secondDerivFormulaLatex: compiled.secondDerivLatex,
         pois: [],
       });
-      continue;
+    } else {
+      const primaryPoints = sampleAdaptiveCurve(compiled.kernel, req.paramValues, {
+        viewport: req.leftViewport,
+        screenWidth: req.screenWidth,
+        screenHeight: req.screenHeight,
+        convention: req.subgradConvention,
+        derivativeOrder: 0,
+      });
+
+      const firstDerivPoints = item.showFirstDerivative
+        ? sampleAdaptiveCurve(compiled.kernel, req.paramValues, {
+            viewport: req.leftViewport,
+            screenWidth: req.screenWidth,
+            screenHeight: req.screenHeight,
+            convention: req.subgradConvention,
+            derivativeOrder: 1,
+          })
+        : undefined;
+
+      const secondDerivPoints = item.showSecondDerivative
+        ? sampleAdaptiveCurve(compiled.kernel, req.paramValues, {
+            viewport: req.leftViewport,
+            screenWidth: req.screenWidth,
+            screenHeight: req.screenHeight,
+            convention: req.subgradConvention,
+            derivativeOrder: 2,
+          })
+        : undefined;
+
+      const pois = extractPointsOfInterest(
+        compiled.kernel,
+        req.paramValues,
+        req.leftViewport,
+        req.subgradConvention
+      );
+
+      curves.push({
+        exprId: item.id,
+        label: displayLabel,
+        color: item.color,
+        visible: true,
+        lineStyle: item.lineStyle,
+        lineWidth: item.lineWidth,
+        primaryVar: compiled.primaryVar,
+        primaryPoints,
+        firstDerivPoints,
+        secondDerivPoints,
+        firstDerivFormulaLatex: compiled.firstDerivLatex,
+        secondDerivFormulaLatex: compiled.secondDerivLatex,
+        pois,
+      });
     }
 
-    const primaryPoints = sampleAdaptiveCurve(compiled.kernel, req.paramValues, {
-      viewport: req.leftViewport,
-      screenWidth: req.screenWidth,
-      screenHeight: req.screenHeight,
-      convention: req.subgradConvention,
-      derivativeOrder: 0,
-    });
+    // 3D geometry packet evaluation when Math 3D viewport is active
+    if (shouldCompute3D) {
+      const opacity = item.surfaceOpacity ?? 0.85;
+      const shading = item.surfaceShading ?? 'solid';
+      const showContours = item.showContours ?? true;
+      const showWireframe = item.showWireframe ?? true;
 
-    const firstDerivPoints = item.showFirstDerivative
-      ? sampleAdaptiveCurve(compiled.kernel, req.paramValues, {
-          viewport: req.leftViewport,
-          screenWidth: req.screenWidth,
-          screenHeight: req.screenHeight,
+      if (!item.visible) {
+        math3DPackets.push({
+          kind: 'curve',
+          exprId: item.id,
+          label: displayLabel,
+          color: item.color,
+          visible: false,
+          lineWidth: item.lineWidth ?? 2.6,
+          positions: new Float32Array(0),
+        });
+      } else if (plotKind === 'explicit_3d' && compiled.scalar3DKernel) {
+        const mesh = meshExplicitSurface(
+          compiled.scalar3DKernel,
+          req.paramValues,
+          bounds3D,
+          72,
+          72
+        );
+        math3DPackets.push({
+          kind: 'surface',
+          exprId: item.id,
+          label: displayLabel,
+          color: item.color,
+          visible: true,
+          opacity,
+          shading,
+          showContours,
+          showWireframe,
+          positions: mesh.positions,
+          normals: mesh.normals,
+          indices: mesh.indices,
+          uvs: mesh.uvs,
+          zMin: mesh.zMin,
+          zMax: mesh.zMax,
+          partialDxLatex: compiled.partialDxLatex,
+          partialDyLatex: compiled.partialDyLatex,
+          isExplicit: true,
+        });
+      } else if (plotKind === 'parametric_surface_3d' && compiled.tuple3DKernels) {
+        const [kx, ky, kz] = compiled.tuple3DKernels;
+        const uRange: [number, number] = item.paramRange ?? [0, 2 * Math.PI];
+        const vRange: [number, number] = item.paramRangeV ?? [0, 2 * Math.PI];
+        const mesh = meshParametricSurface3D(
+          kx,
+          ky,
+          kz,
+          req.paramValues,
+          uRange,
+          vRange,
+          60,
+          60
+        );
+        math3DPackets.push({
+          kind: 'surface',
+          exprId: item.id,
+          label: displayLabel,
+          color: item.color,
+          visible: true,
+          opacity,
+          shading,
+          showContours,
+          showWireframe,
+          positions: mesh.positions,
+          normals: mesh.normals,
+          indices: mesh.indices,
+          uvs: mesh.uvs,
+          zMin: mesh.zMin,
+          zMax: mesh.zMax,
+        });
+      } else if (plotKind === 'parametric_curve_3d' && compiled.tuple3DKernels) {
+        const [kx, ky, kz] = compiled.tuple3DKernels;
+        const tRange: [number, number] = item.paramRange ?? [0, 4 * Math.PI];
+        const positions = sampleParametricCurve3D(
+          kx,
+          ky,
+          kz,
+          req.paramValues,
+          tRange,
+          360
+        );
+        math3DPackets.push({
+          kind: 'curve',
+          exprId: item.id,
+          label: displayLabel,
+          color: item.color,
+          visible: true,
+          lineWidth: item.lineWidth ?? 2.6,
+          positions,
+        });
+      } else if (plotKind === 'implicit_3d' && compiled.scalar3DKernel) {
+        const implicitResolution = req.interactive ? 20 : 32;
+        const mesh = meshImplicitSurfaceNets(
+          compiled.scalar3DKernel,
+          req.paramValues,
+          bounds3D,
+          implicitResolution
+        );
+        math3DPackets.push({
+          kind: 'surface',
+          exprId: item.id,
+          label: displayLabel,
+          color: item.color,
+          visible: true,
+          opacity,
+          shading,
+          showContours,
+          showWireframe,
+          positions: mesh.positions,
+          normals: mesh.normals,
+          indices: mesh.indices,
+          uvs: mesh.uvs,
+          zMin: mesh.zMin,
+          zMax: mesh.zMax,
+        });
+      } else if (plotKind === 'point_3d' && compiled.tuple3DKernels) {
+        const [kx, ky, kz] = compiled.tuple3DKernels;
+        const px = kx.eval1(0, req.paramValues);
+        const py = ky.eval1(0, req.paramValues);
+        const pz = kz.eval1(0, req.paramValues);
+        math3DPackets.push({
+          kind: 'point',
+          exprId: item.id,
+          label: displayLabel,
+          color: item.color,
+          visible: true,
+          position: [
+            Number.isFinite(px) ? px : 0,
+            Number.isFinite(py) ? py : 0,
+            Number.isFinite(pz) ? pz : 0,
+          ],
+        });
+      } else if (plotKind === 'vector_3d' && compiled.tuple3DKernels) {
+        const [kx, ky, kz] = compiled.tuple3DKernels;
+        const vx = kx.eval1(0, req.paramValues);
+        const vy = ky.eval1(0, req.paramValues);
+        const vz = kz.eval1(0, req.paramValues);
+        math3DPackets.push({
+          kind: 'vector',
+          exprId: item.id,
+          label: displayLabel,
+          color: item.color,
+          visible: true,
+          origin: [0, 0, 0],
+          direction: [
+            Number.isFinite(vx) ? vx : 0,
+            Number.isFinite(vy) ? vy : 0,
+            Number.isFinite(vz) ? vz : 0,
+          ],
+        });
+      } else if (plotKind === 'curve_2d' && compiled.kernel) {
+        // Lift 2D curve y = f(x) onto the z = 0 plane clipped cleanly inside bounds3D
+        const pts2d = sampleAdaptiveCurve(compiled.kernel, req.paramValues, {
+          viewport: {
+            xMin: bounds3D.xMin,
+            xMax: bounds3D.xMax,
+            yMin: bounds3D.yMin,
+            yMax: bounds3D.yMax,
+          },
+          screenWidth: 512,
+          screenHeight: 512,
           convention: req.subgradConvention,
-          derivativeOrder: 1,
-        })
-      : undefined;
+          derivativeOrder: 0,
+        });
+        const numPts = pts2d.length >> 1;
+        const clipped: number[] = [];
+        const yMin3 = bounds3D.yMin;
+        const yMax3 = bounds3D.yMax;
+        const zPlane = bounds3D.zMin <= 0 && bounds3D.zMax >= 0 ? 0 : bounds3D.zMin;
+        let hasPrev = false;
+        let prevX = 0;
+        let prevY = 0;
+        let prevIn = false;
 
-    const secondDerivPoints = item.showSecondDerivative
-      ? sampleAdaptiveCurve(compiled.kernel, req.paramValues, {
-          viewport: req.leftViewport,
-          screenWidth: req.screenWidth,
-          screenHeight: req.screenHeight,
-          convention: req.subgradConvention,
-          derivativeOrder: 2,
-        })
-      : undefined;
+        const clipCrossY = (
+          x0: number,
+          y0: number,
+          x1: number,
+          y1: number,
+          boundY: number
+        ): number => {
+          const dy = y1 - y0;
+          if (Math.abs(dy) < 1e-12) return x1;
+          const t = Math.min(Math.max((boundY - y0) / dy, 0), 1);
+          return x0 + t * (x1 - x0);
+        };
 
-    const pois = extractPointsOfInterest(
-      compiled.kernel,
-      req.paramValues,
-      req.leftViewport,
-      req.subgradConvention
-    );
+        for (let p = 0; p < numPts; p++) {
+          const xVal = pts2d[p * 2];
+          const yVal = pts2d[p * 2 + 1];
+          if (!Number.isFinite(xVal) || !Number.isFinite(yVal)) {
+            if (prevIn) {
+              clipped.push(NaN, NaN, NaN);
+            }
+            hasPrev = false;
+            prevIn = false;
+            continue;
+          }
+          const inY = yVal >= yMin3 && yVal <= yMax3;
+          if (inY) {
+            if (hasPrev && !prevIn) {
+              // Entering [yMin3, yMax3] from outside: add exact boundary entry vertex
+              const bY = prevY < yMin3 ? yMin3 : yMax3;
+              clipped.push(clipCrossY(prevX, prevY, xVal, yVal, bY), bY, zPlane);
+            }
+            clipped.push(xVal, yVal, zPlane);
+          } else if (hasPrev && prevIn) {
+            // Exiting [yMin3, yMax3]: add exact boundary exit vertex then break polyline
+            const bY = yVal < yMin3 ? yMin3 : yMax3;
+            clipped.push(clipCrossY(prevX, prevY, xVal, yVal, bY), bY, zPlane);
+            clipped.push(NaN, NaN, NaN);
+          }
+          hasPrev = true;
+          prevX = xVal;
+          prevY = yVal;
+          prevIn = inY;
+        }
 
-    curves.push({
-      exprId: item.id,
-      label: displayLabel,
-      color: item.color,
-      visible: true,
-      lineStyle: item.lineStyle,
-      lineWidth: item.lineWidth,
-      primaryVar: compiled.primaryVar,
-      primaryPoints,
-      firstDerivPoints,
-      secondDerivPoints,
-      firstDerivFormulaLatex: compiled.firstDerivLatex,
-      secondDerivFormulaLatex: compiled.secondDerivLatex,
-      pois,
-    });
+        math3DPackets.push({
+          kind: 'curve',
+          exprId: item.id,
+          label: displayLabel,
+          color: item.color,
+          visible: true,
+          lineWidth: item.lineWidth ?? 2.6,
+          positions: new Float32Array(clipped),
+        });
+      }
+    }
+  }
+
+  // Skip ML Loss Surface / 4-Optimizer Race when in Math 3D mode (saves CPU for smooth 60fps 3D)
+  if (isMath3DMode) {
+    const computeDurationMs = performance.now() - t0;
+    return {
+      type: 'FRAME_RESULT',
+      seq: req.seq,
+      computeDurationMs,
+      curves,
+      math3DPackets,
+      trainLoss: 0,
+      testLoss: 0,
+      lossGrid: new Float32Array(0),
+      minLoss: 0,
+      maxLoss: 1,
+      vectorField: new Float32Array(0),
+      trajectories: { sgd: [], momentum: [], rmsprop: [], adam: [], custom_js: [] },
+    };
   }
 
   // Evaluate Dual-Space Empirical Loss, 128x128 Landscape, 50x50 Vector Field & 4-Optimizer Race

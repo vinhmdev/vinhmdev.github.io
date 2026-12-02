@@ -10,14 +10,28 @@ export function exportDualViewportPng(opts: {
   leftCanvas: HTMLCanvasElement | null;
   rightGlCanvas: HTMLCanvasElement | null;
   rightOverlayCanvas: HTMLCanvasElement | null;
+  rightMath3DCanvas?: HTMLCanvasElement | null;
   title: string;
   primaryLatex: string;
   isDark: boolean;
 }): void {
-  const { leftCanvas, rightGlCanvas, rightOverlayCanvas, title, primaryLatex, isDark } = opts;
-  if (!leftCanvas && !rightOverlayCanvas && !rightGlCanvas) return;
+  const {
+    leftCanvas,
+    rightGlCanvas,
+    rightOverlayCanvas,
+    rightMath3DCanvas = null,
+    title,
+    primaryLatex,
+    isDark,
+  } = opts;
+  const activeRightMath3D =
+    rightMath3DCanvas && !rightMath3DCanvas.classList.contains('hidden') && rightMath3DCanvas.width > 0
+      ? rightMath3DCanvas
+      : null;
 
-  const activeCanvas = leftCanvas ?? rightOverlayCanvas ?? rightGlCanvas;
+  if (!leftCanvas && !rightOverlayCanvas && !rightGlCanvas && !activeRightMath3D) return;
+
+  const activeCanvas = leftCanvas ?? activeRightMath3D ?? rightOverlayCanvas ?? rightGlCanvas;
   const dpr =
     activeCanvas && activeCanvas.clientWidth > 0
       ? Math.max(activeCanvas.width / activeCanvas.clientWidth, 1)
@@ -28,8 +42,17 @@ export function exportDualViewportPng(opts: {
   const headerH = Math.round(56 * dpr);
   const lW = leftCanvas?.width ?? 0;
   const lH = leftCanvas?.height ?? 0;
-  const rW = rightOverlayCanvas?.width ?? rightGlCanvas?.width ?? 0;
-  const rH = rightOverlayCanvas?.height ?? rightGlCanvas?.height ?? 0;
+  const rawRW = activeRightMath3D
+    ? activeRightMath3D.width
+    : (rightOverlayCanvas?.width ?? rightGlCanvas?.width ?? 0);
+  const rawRH = activeRightMath3D
+    ? activeRightMath3D.height
+    : (rightOverlayCanvas?.height ?? rightGlCanvas?.height ?? 0);
+
+  // Match right pane height to left pane in Split mode if DPR caps differ (e.g. 3x 2D vs 2x WebGL)
+  const scaleRight = lH > 0 && rawRH > 0 && lH !== rawRH ? lH / rawRH : 1;
+  const rW = Math.round(rawRW * scaleRight);
+  const rH = Math.round(rawRH * scaleRight);
 
   const totalW = lW + rW;
   const maxPaneH = Math.max(lH, rH);
@@ -57,11 +80,15 @@ export function exportDualViewportPng(opts: {
   if (leftCanvas && lW > 0) {
     ctx.drawImage(leftCanvas, 0, headerH);
   }
-  if (rightGlCanvas && rW > 0 && !rightGlCanvas.classList.contains('hidden')) {
-    ctx.drawImage(rightGlCanvas, lW, headerH);
-  }
-  if (rightOverlayCanvas && rW > 0) {
-    ctx.drawImage(rightOverlayCanvas, lW, headerH);
+  if (activeRightMath3D && rW > 0) {
+    ctx.drawImage(activeRightMath3D, lW, headerH, rW, rH);
+  } else {
+    if (rightGlCanvas && rW > 0 && !rightGlCanvas.classList.contains('hidden')) {
+      ctx.drawImage(rightGlCanvas, lW, headerH, rW, rH);
+    }
+    if (rightOverlayCanvas && rW > 0) {
+      ctx.drawImage(rightOverlayCanvas, lW, headerH, rW, rH);
+    }
   }
 
   const dataUrl = outCanvas.toDataURL('image/png');

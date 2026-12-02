@@ -43,6 +43,18 @@ export function createDoubleBufferPool(): DoubleBufferPool {
         addBuf(c.firstDerivPoints);
         addBuf(c.secondDerivPoints);
       }
+      if (response.math3DPackets) {
+        for (const p of response.math3DPackets) {
+          if (p.kind === 'surface') {
+            addBuf(p.positions);
+            addBuf(p.normals);
+            addBuf(p.indices);
+            addBuf(p.uvs);
+          } else if (p.kind === 'curve') {
+            addBuf(p.positions);
+          }
+        }
+      }
 
       return list;
     },

@@ -13,7 +13,11 @@ import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { isFirebaseConfigured } from '@shared/firebase/config';
 import { createDocStore, type MyDoc } from '@shared/paste-share/history';
-import { ALL_EXPLORE_TEMPLATES, isMathTemplateId } from '../extensions/templates';
+import {
+  ALL_EXPLORE_TEMPLATES_WITH_3D,
+  isMath3DTemplateId,
+  isMathTemplateId,
+} from '../extensions/templates';
 import { t } from '../scripts/i18n-client';
 import {
   listCommunityGraphs,
@@ -45,6 +49,7 @@ interface DrawerProps {
 
 const EXAMPLE_CATEGORIES = [
   { id: 'all', labelKey: 'gallery_cat_all' },
+  { id: 'math3d', labelKey: 'gallery_cat_3d' },
   { id: 'math', labelKey: 'gallery_cat_math' },
   { id: 'activation', labelKey: 'gallery_cat_activation' },
   { id: 'loss', labelKey: 'gallery_cat_loss' },
@@ -124,10 +129,12 @@ export function CommunityGalleryDrawer({
   };
 
   const qNorm = searchQuery.trim().toLowerCase();
-  const filteredExamples = ALL_EXPLORE_TEMPLATES.filter((tpl) => {
+  const filteredExamples = ALL_EXPLORE_TEMPLATES_WITH_3D.filter((tpl) => {
     const isMath = isMathTemplateId(tpl.id);
+    const is3D = isMath3DTemplateId(tpl.id);
+    if (exampleCategory === 'math3d' && !is3D) return false;
     if (exampleCategory === 'math' && !isMath) return false;
-    if (exampleCategory !== 'all' && exampleCategory !== 'math') {
+    if (exampleCategory !== 'all' && exampleCategory !== 'math' && exampleCategory !== 'math3d') {
       if (isMath || tpl.category !== exampleCategory) return false;
     }
     if (!qNorm) return true;
@@ -176,7 +183,7 @@ export function CommunityGalleryDrawer({
                 : 'text-neutral-500'
             }`}
           >
-            📚 {t('drawer_tab_examples')} ({ALL_EXPLORE_TEMPLATES.length})
+            📚 {t('drawer_tab_examples')} ({ALL_EXPLORE_TEMPLATES_WITH_3D.length})
           </button>
           <button
             type="button"
@@ -236,6 +243,7 @@ export function CommunityGalleryDrawer({
                 filteredExamples.map((tpl) => {
                   const isActive = storeState.graph.activeTemplateId === tpl.id;
                   const isMath = isMathTemplateId(tpl.id);
+                  const is3D = isMath3DTemplateId(tpl.id);
                   return (
                     <button
                       key={tpl.id}
@@ -257,12 +265,14 @@ export function CommunityGalleryDrawer({
                         </span>
                         <span
                           class={`px-1.5 py-0.5 rounded text-[10px] font-mono shrink-0 ${
-                            isMath
-                              ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
-                              : 'bg-orange-500/15 text-orange-600 dark:text-orange-400'
+                            is3D
+                              ? 'bg-purple-500/15 text-purple-600 dark:text-purple-400'
+                              : isMath
+                                ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                                : 'bg-orange-500/15 text-orange-600 dark:text-orange-400'
                           }`}
                         >
-                          {isMath ? 'Math' : tpl.category}
+                          {is3D ? '3D' : isMath ? 'Math' : tpl.category}
                         </span>
                       </div>
                       <div

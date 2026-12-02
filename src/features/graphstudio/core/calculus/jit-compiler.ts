@@ -975,3 +975,441 @@ export function compileJet2Kernel(
     },
   };
 }
+
+export interface CompiledMultivarKernel {
+  readonly vars: readonly string[];
+  /** Evaluate scalar f(v0, params) */
+  eval1: (v0: number, params: Record<string, number>) => number;
+  /** Evaluate scalar f(v0, v1, params) */
+  eval2: (v0: number, v1: number, params: Record<string, number>) => number;
+  /** Evaluate scalar f(v0, v1, v2, params) */
+  eval3: (v0: number, v1: number, v2: number, params: Record<string, number>) => number;
+  /** Tight zero-allocation 2D grid evaluation into `out` (length = xs.length * ys.length, index = j * nx + i) */
+  fillGrid2D: (
+    xs: Float64Array,
+    ys: Float64Array,
+    params: Record<string, number>,
+    out: Float64Array
+  ) => void;
+  /** Tight zero-allocation 3D grid evaluation into `out` (length = nx * ny * nz, index = (k * ny + j) * nx + i) */
+  fillGrid3D: (
+    xs: Float64Array,
+    ys: Float64Array,
+    zs: Float64Array,
+    params: Record<string, number>,
+    out: Float64Array
+  ) => void;
+}
+
+/**
+ * Compiles a stabilized multivariable MathJsonExpr AST into a fast unboxed scalar kernel
+ * supporting 1, 2, or 3 independent variables (`t`, `x,y`, `u,v`, `x,y,z`) with CSE and
+ * hoisted parameter lookups for flat typed-array 2D/3D grid sweeps.
+ */
+export function compileMultivarKernel(
+  rawAst: MathJsonExpr,
+  vars: readonly string[],
+  stabilityOptions?: StabilityPassOptions
+): CompiledMultivarKernel {
+  const ast = applyStabilityPass(rawAst, stabilityOptions);
+  const varIndexMap = new Map<string, number>();
+  for (let i = 0; i < vars.length; i++) {
+    varIndexMap.set(vars[i], i);
+  }
+
+  const paramIndexMap = new Map<string, number>();
+  const paramNames: string[] = [];
+  const getParamReg = (name: string): string => {
+    let idx = paramIndexMap.get(name);
+    if (idx === undefined) {
+      idx = paramNames.length;
+      paramIndexMap.set(name, idx);
+      paramNames.push(name);
+    }
+    return `p${idx}`;
+  };
+
+  const cseMap = new Map<string, number>();
+  const bodyStatements: string[] = [];
+  let regCounter = 0;
+
+  function emitScalarNode(node: MathJsonExpr): number {
+    const key = JSON.stringify(node);
+    const cached = cseMap.get(key);
+    if (cached !== undefined) return cached;
+
+    const id = regCounter++;
+
+    if (typeof node === 'number') {
+      const lit = Number.isFinite(node) ? String(node) : 'NaN';
+      bodyStatements.push(`const v${id} = ${lit};`);
+      cseMap.set(key, id);
+      return id;
+    }
+
+    if (typeof node === 'string') {
+      if (node === 'ExponentialE') {
+        bodyStatements.push(`const v${id} = ${Math.E};`);
+      } else if (node === 'Pi') {
+        bodyStatements.push(`const v${id} = ${Math.PI};`);
+      } else if (varIndexMap.has(node)) {
+        const vi = varIndexMap.get(node)!;
+        bodyStatements.push(`const v${id} = _v${vi};`);
+      } else {
+        bodyStatements.push(`const v${id} = ${getParamReg(node)};`);
+      }
+      cseMap.set(key, id);
+      return id;
+    }
+
+    if (!Array.isArray(node)) {
+      bodyStatements.push(`const v${id} = 0.0;`);
+      return id;
+    }
+
+    const [head, ...args] = node;
+    const c = args.map(emitScalarNode);
+
+    switch (head) {
+      case 'Negate':
+        bodyStatements.push(`const v${id} = -v${c[0]};`);
+        break;
+      case 'Add':
+        bodyStatements.push(`const v${id} = v${c[0]} + v${c[1]};`);
+        break;
+      case 'Subtract':
+        bodyStatements.push(`const v${id} = v${c[0]} - v${c[1]};`);
+        break;
+      case 'Multiply':
+        bodyStatements.push(`const v${id} = v${c[0]} * v${c[1]};`);
+        break;
+      case 'Divide':
+        bodyStatements.push(`const v${id} = v${c[1]} === 0.0 ? NaN : v${c[0]} / v${c[1]};`);
+        break;
+      case 'Power':
+        bodyStatements.push(`const v${id} = Math.pow(v${c[0]}, v${c[1]});`);
+        break;
+      case 'Sin':
+        bodyStatements.push(`const v${id} = Math.sin(v${c[0]});`);
+        break;
+      case 'Cos':
+        bodyStatements.push(`const v${id} = Math.cos(v${c[0]});`);
+        break;
+      case 'Tan':
+        bodyStatements.push(`const v${id} = Math.tan(v${c[0]});`);
+        break;
+      case 'Cot':
+        bodyStatements.push(
+          `const v${id} = Math.sin(v${c[0]}) === 0.0 ? NaN : Math.cos(v${c[0]}) / Math.sin(v${c[0]});`
+        );
+        break;
+      case 'Sec':
+        bodyStatements.push(
+          `const v${id} = Math.cos(v${c[0]}) === 0.0 ? NaN : 1.0 / Math.cos(v${c[0]});`
+        );
+        break;
+      case 'Csc':
+        bodyStatements.push(
+          `const v${id} = Math.sin(v${c[0]}) === 0.0 ? NaN : 1.0 / Math.sin(v${c[0]});`
+        );
+        break;
+      case 'Asin':
+        bodyStatements.push(`const v${id} = Math.abs(v${c[0]}) <= 1.0 ? Math.asin(v${c[0]}) : NaN;`);
+        break;
+      case 'Acos':
+        bodyStatements.push(`const v${id} = Math.abs(v${c[0]}) <= 1.0 ? Math.acos(v${c[0]}) : NaN;`);
+        break;
+      case 'Atan':
+        bodyStatements.push(`const v${id} = Math.atan(v${c[0]});`);
+        break;
+      case 'Sinh':
+        bodyStatements.push(`const v${id} = Math.sinh(v${c[0]});`);
+        break;
+      case 'Cosh':
+        bodyStatements.push(`const v${id} = Math.cosh(v${c[0]});`);
+        break;
+      case 'Sinc':
+        bodyStatements.push(`const v${id} = rt.sinc(v${c[0]});`);
+        break;
+      case 'Exp':
+        bodyStatements.push(`const v${id} = Math.exp(v${c[0]});`);
+        break;
+      case 'Ln':
+        bodyStatements.push(`const v${id} = v${c[0]} > 0.0 ? Math.log(v${c[0]}) : NaN;`);
+        break;
+      case 'Log10':
+        bodyStatements.push(`const v${id} = v${c[0]} > 0.0 ? Math.log10(v${c[0]}) : NaN;`);
+        break;
+      case 'Log2':
+        bodyStatements.push(`const v${id} = v${c[0]} > 0.0 ? Math.log2(v${c[0]}) : NaN;`);
+        break;
+      case 'Sqrt':
+        bodyStatements.push(`const v${id} = v${c[0]} >= 0.0 ? Math.sqrt(v${c[0]}) : NaN;`);
+        break;
+      case 'Cbrt':
+        bodyStatements.push(`const v${id} = Math.cbrt(v${c[0]});`);
+        break;
+      case 'Tanh':
+        bodyStatements.push(`const v${id} = Math.tanh(v${c[0]});`);
+        break;
+      case 'Sigmoid':
+      case 'SafeSigmoid':
+        bodyStatements.push(`const v${id} = rt.safeSigmoid(v${c[0]});`);
+        break;
+      case 'Softplus':
+      case 'SafeSoftplus':
+        bodyStatements.push(`const v${id} = rt.safeSoftplus(v${c[0]});`);
+        break;
+      case 'ReLU':
+        bodyStatements.push(`const v${id} = v${c[0]} > 0.0 ? v${c[0]} : 0.0;`);
+        break;
+      case 'LeakyReLU': {
+        const alphaExpr = c[1] !== undefined ? `v${c[1]}` : `${getParamReg('alpha')}`;
+        bodyStatements.push(`const v${id} = v${c[0]} >= 0.0 ? v${c[0]} : (${alphaExpr}) * v${c[0]};`);
+        break;
+      }
+      case 'ELU': {
+        const alphaExpr = c[1] !== undefined ? `v${c[1]}` : `${getParamReg('alpha')}`;
+        bodyStatements.push(`const v${id} = rt.elu(v${c[0]}, ${alphaExpr});`);
+        break;
+      }
+      case 'Swish': {
+        const betaExpr = c[1] !== undefined ? `v${c[1]}` : `${getParamReg('beta')}`;
+        bodyStatements.push(`const v${id} = rt.swish(v${c[0]}, ${betaExpr});`);
+        break;
+      }
+      case 'GELU':
+        bodyStatements.push(`const v${id} = rt.gelu(v${c[0]});`);
+        break;
+      case 'GELUDeriv1':
+        bodyStatements.push(`const v${id} = rt.geluDeriv1(v${c[0]});`);
+        break;
+      case 'GELUDeriv2':
+        bodyStatements.push(`const v${id} = rt.geluDeriv2(v${c[0]});`);
+        break;
+      case 'Abs':
+        bodyStatements.push(`const v${id} = Math.abs(v${c[0]});`);
+        break;
+      case 'Heaviside':
+        bodyStatements.push(`const v${id} = v${c[0]} > 0.0 ? 1.0 : 0.0;`);
+        break;
+      case 'Sign':
+        bodyStatements.push(`const v${id} = v${c[0]} > 0.0 ? 1.0 : (v${c[0]} < 0.0 ? -1.0 : 0.0);`);
+        break;
+      case 'DiracDelta':
+        bodyStatements.push(`const v${id} = rt.diracMollifier(v${c[0]}, 0.04);`);
+        break;
+      case 'Huber': {
+        const dExpr =
+          c[1] !== undefined
+            ? `Math.max(Math.abs(v${c[1]}), 1e-6)`
+            : `Math.max(Math.abs(${getParamReg('delta')}), 1e-6)`;
+        bodyStatements.push(`const v${id} = rt.huber(v${c[0]}, ${dExpr});`);
+        break;
+      }
+      case 'Hinge': {
+        const yExpr = c[1] !== undefined ? `v${c[1]}` : `${getParamReg('y')}`;
+        bodyStatements.push(`const v${id} = Math.max(0.0, 1.0 - (${yExpr}) * v${c[0]});`);
+        break;
+      }
+      case 'BCEWithLogits':
+        bodyStatements.push(`const v${id} = rt.bceWithLogits(v${c[0]}, v${c[1]});`);
+        break;
+      case 'BCE':
+        bodyStatements.push(`const v${id} = rt.bce(v${c[0]}, v${c[1]});`);
+        break;
+      case 'SafeSoftmax': {
+        const argList = c.map((cid) => `v${cid}`).join(', ');
+        bodyStatements.push(`const v${id} = rt.safeSoftmax(${argList});`);
+        break;
+      }
+      case 'SafeXLogY':
+        bodyStatements.push(`const v${id} = rt.safeXLogY(v${c[0]}, v${c[1]});`);
+        break;
+      case 'BetaPdf':
+        bodyStatements.push(`const v${id} = rt.betaPdf(v${c[0]}, v${c[1]}, v${c[2]});`);
+        break;
+      case 'Max':
+        bodyStatements.push(`const v${id} = v${c[0]} >= v${c[1]} ? v${c[0]} : v${c[1]};`);
+        break;
+      case 'Min':
+        bodyStatements.push(`const v${id} = v${c[0]} <= v${c[1]} ? v${c[0]} : v${c[1]};`);
+        break;
+      case 'Erf':
+        bodyStatements.push(`const v${id} = rt.erf(v${c[0]});`);
+        break;
+      case 'Floor':
+        bodyStatements.push(`const v${id} = Math.floor(v${c[0]});`);
+        break;
+      case 'Ceil':
+        bodyStatements.push(`const v${id} = Math.ceil(v${c[0]});`);
+        break;
+      case 'Lgamma':
+        bodyStatements.push(`const v${id} = rt.lgamma(v${c[0]});`);
+        break;
+      case 'Gamma':
+        bodyStatements.push(`const v${id} = rt.gamma(v${c[0]});`);
+        break;
+      case 'Digamma':
+        bodyStatements.push(
+          `const v${id} = v${c[0]} > 1e-4 ? (rt.lgamma(v${c[0]} + 1e-5) - rt.lgamma(v${c[0]} - 1e-5)) / 2e-5 : NaN;`
+        );
+        break;
+      case 'Trigamma':
+        bodyStatements.push(
+          `const v${id} = v${c[0]} > 1e-4 ? (rt.lgamma(v${c[0]} + 1e-4) - 2.0 * rt.lgamma(v${c[0]}) + rt.lgamma(v${c[0]} - 1e-4)) / 1e-8 : NaN;`
+        );
+        break;
+      case 'Less':
+        bodyStatements.push(`const v${id} = (v${c[0]} < v${c[1]}) ? 1.0 : 0.0;`);
+        break;
+      case 'LessEqual':
+        bodyStatements.push(`const v${id} = (v${c[0]} <= v${c[1]}) ? 1.0 : 0.0;`);
+        break;
+      case 'Greater':
+        bodyStatements.push(`const v${id} = (v${c[0]} > v${c[1]}) ? 1.0 : 0.0;`);
+        break;
+      case 'GreaterEqual':
+        bodyStatements.push(`const v${id} = (v${c[0]} >= v${c[1]}) ? 1.0 : 0.0;`);
+        break;
+      case 'Equal':
+        bodyStatements.push(`const v${id} = (Math.abs(v${c[0]} - v${c[1]}) <= 1e-9) ? 1.0 : 0.0;`);
+        break;
+      case 'NotEqual':
+        bodyStatements.push(`const v${id} = (Math.abs(v${c[0]} - v${c[1]}) > 1e-9) ? 1.0 : 0.0;`);
+        break;
+      case 'And':
+      case 'Or': {
+        const joinOp = head === 'And' ? ' && ' : ' || ';
+        const boolExpr =
+          c.length > 0 ? c.map((cid) => `(v${cid} > 0.5)`).join(joinOp) : 'false';
+        bodyStatements.push(`const v${id} = (${boolExpr}) ? 1.0 : 0.0;`);
+        break;
+      }
+      case 'Piecewise': {
+        const numPairs = Math.floor(c.length / 2);
+        const hasDefault = c.length % 2 === 1;
+        let code = `let v${id} = NaN; `;
+        for (let k = 0; k < numPairs; k++) {
+          const prefix = k === 0 ? 'if' : 'else if';
+          code += `${prefix} (v${c[2 * k]} > 0.5) { v${id} = v${c[2 * k + 1]}; } `;
+        }
+        if (hasDefault) {
+          const prefix = numPairs > 0 ? 'else' : '';
+          code += `${prefix} { v${id} = v${c[c.length - 1]}; }`;
+        }
+        bodyStatements.push(code);
+        break;
+      }
+      default: {
+        const argList = c.map((cid) => `v${cid}`).join(', ');
+        bodyStatements.push(`const v${id} = rt.evalPluginFn(${JSON.stringify(head)}, ${argList});`);
+        break;
+      }
+    }
+
+    cseMap.set(key, id);
+    return id;
+  }
+
+  const rootId = emitScalarNode(ast);
+  const paramPrologue = paramNames
+    .map((name, idx) => {
+      const defVal = name === 'alpha' ? '0.1' : name === 'b' || name === 'c' ? '0.0' : '1.0';
+      return `const p${idx} = (params[${JSON.stringify(name)}] ?? ${defVal});`;
+    })
+    .join('\n');
+  const bodyCode = bodyStatements.join('\n');
+
+  const rawEval3 = new Function(
+    'rt',
+    '_v0',
+    '_v1',
+    '_v2',
+    'params',
+    `"use strict";\n${paramPrologue}\n${bodyCode}\nreturn v${rootId};`
+  ) as (
+    rt: typeof SafeMathRuntime,
+    v0: number,
+    v1: number,
+    v2: number,
+    params: Record<string, number>
+  ) => number;
+
+  const rawFillGrid2D = new Function(
+    'rt',
+    'xs',
+    'ys',
+    'params',
+    'out',
+    `"use strict";
+${paramPrologue}
+const nx = xs.length, ny = ys.length;
+const _v2 = 0.0;
+let ptr = 0;
+for (let j = 0; j < ny; j++) {
+  const _v1 = ys[j];
+  for (let i = 0; i < nx; i++) {
+    const _v0 = xs[i];
+${bodyCode}
+    out[ptr++] = v${rootId};
+  }
+}`
+  ) as (
+    rt: typeof SafeMathRuntime,
+    xs: Float64Array,
+    ys: Float64Array,
+    params: Record<string, number>,
+    out: Float64Array
+  ) => void;
+
+  const rawFillGrid3D = new Function(
+    'rt',
+    'xs',
+    'ys',
+    'zs',
+    'params',
+    'out',
+    `"use strict";
+${paramPrologue}
+const nx = xs.length, ny = ys.length, nz = zs.length;
+let ptr = 0;
+for (let k = 0; k < nz; k++) {
+  const _v2 = zs[k];
+  for (let j = 0; j < ny; j++) {
+    const _v1 = ys[j];
+    for (let i = 0; i < nx; i++) {
+      const _v0 = xs[i];
+${bodyCode}
+      out[ptr++] = v${rootId};
+    }
+  }
+}`
+  ) as (
+    rt: typeof SafeMathRuntime,
+    xs: Float64Array,
+    ys: Float64Array,
+    zs: Float64Array,
+    params: Record<string, number>,
+    out: Float64Array
+  ) => void;
+
+  return {
+    vars: [...vars],
+    eval1(v0, params) {
+      return rawEval3(SafeMathRuntime, v0, 0, 0, params);
+    },
+    eval2(v0, v1, params) {
+      return rawEval3(SafeMathRuntime, v0, v1, 0, params);
+    },
+    eval3(v0, v1, v2, params) {
+      return rawEval3(SafeMathRuntime, v0, v1, v2, params);
+    },
+    fillGrid2D(xs, ys, params, out) {
+      rawFillGrid2D(SafeMathRuntime, xs, ys, params, out);
+    },
+    fillGrid3D(xs, ys, zs, params, out) {
+      rawFillGrid3D(SafeMathRuntime, xs, ys, zs, params, out);
+    },
+  };
+}

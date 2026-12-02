@@ -93,6 +93,15 @@ export interface LibraryFunctionEntry {
   isBuiltin?: boolean;
 }
 
+export type MathExprPlotKind =
+  | 'curve_2d'
+  | 'explicit_3d'
+  | 'parametric_curve_3d'
+  | 'parametric_surface_3d'
+  | 'implicit_3d'
+  | 'point_3d'
+  | 'vector_3d';
+
 export interface ClassifiedAST {
   rawLatex: string;
   valid: boolean;
@@ -107,6 +116,14 @@ export interface ClassifiedAST {
   signature?: FunctionSignature;
   /** Names of user/library functions directly invoked in this expression */
   calledFunctions?: string[];
+  /** Classified 2D/3D plot kind (populated for all valid expressions) */
+  plotKind?: MathExprPlotKind;
+  /** Ordered independent variables (e.g. ['x','y'], ['t'], ['u','v'], ['x','y','z']) */
+  independentVars?: string[];
+  /** Stabilized 3-component expressions for tuples (parametric curve/surface, point, vector) */
+  tupleComponents?: MathJsonExpr[];
+  /** True when the expression explicitly uses `vec(...)` or `\vec{...} = (...)` */
+  isVector3D?: boolean;
 }
 
 /**

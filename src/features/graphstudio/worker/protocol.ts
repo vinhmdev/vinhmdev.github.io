@@ -16,11 +16,15 @@ import type {
   DataPoint2D,
   ExpressionItem,
   LossKind,
+  Math3DRenderPacket,
   OptimizerId,
   OptimizerRaceConfig,
   OptimizerTrajectoryStep,
   RegularizationKind,
+  RightViewportMode,
+  ViewMode,
   Viewport2DBounds,
+  Viewport3DBounds,
 } from '../types/state';
 
 export interface ComputeJobRequest {
@@ -45,6 +49,14 @@ export interface ComputeJobRequest {
   surfaceParamW1?: string;
   surfaceParamW2?: string;
   functionLibrary?: LibraryFunctionEntry[];
+  /** Optional right viewport mode; when 'math_3d', computes 3D geometry packets instead of ML loss race */
+  rightViewportMode?: RightViewportMode;
+  /** Optional active view mode ('inference' | 'optimization' | 'dual') */
+  viewMode?: ViewMode;
+  /** Optional 3D domain bounding box for Math 3D meshing */
+  viewport3D?: Viewport3DBounds;
+  /** Optional interactive hint (active slider playback or rapid slider drag) for faster implicit 3D LOD */
+  interactive?: boolean;
 }
 
 export interface ComputeJobResponse {
@@ -52,6 +64,7 @@ export interface ComputeJobResponse {
   seq: number;
   computeDurationMs: number;
   curves: CurveRenderPacket[];
+  math3DPackets?: Math3DRenderPacket[];
   trainLoss: number;
   testLoss: number;
   lossGrid: Float32Array;

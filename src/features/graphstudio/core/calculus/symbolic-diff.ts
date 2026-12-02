@@ -689,6 +689,10 @@ export function mathJsonToLatex(expr: MathJsonExpr): string {
       }
       return `\\left\\{${parts.join(', ')}\\right\\}`;
     }
+    case 'Tuple':
+      return `\\left(${s.join(', ')}\\right)`;
+    case 'Vector3D':
+      return `\\operatorname{vec}\\left(${s.join(', ')}\\right)`;
     default:
       return `\\operatorname{${head}}(${s.join(', ')})`;
   }
