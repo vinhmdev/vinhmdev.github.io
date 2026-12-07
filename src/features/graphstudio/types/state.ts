@@ -16,6 +16,9 @@ export type {
 /** Three primary view modes in [FR-1.4] */
 export type ViewMode = 'inference' | 'optimization' | 'dual';
 
+/** Graph pane dimension mode (Left Viewport): 2D Canvas + Whiteboard vs 3D Math Viewport */
+export type GraphDimension = '2d' | '3d';
+
 /** Two high-level workspace perspectives: General Math/Graphing vs ML/Optimization Lab */
 export type WorkspaceMode = 'math' | 'ml';
 
@@ -34,9 +37,8 @@ export interface WhiteboardStroke {
 /** Mobile responsive active tab (< 1024px) */
 export type MobileTabMode = 'data' | 'loss' | 'split';
 
-/** Specialized Right Viewport modes for Math 3D & ML templates */
+/** Specialized Right Viewport modes for Optimization & ML templates */
 export type RightViewportMode =
-  | 'math_3d'
   | 'loss_surface'
   | 'softmax_simplex'
   | 'roc_curve'
@@ -227,6 +229,7 @@ export interface GraphStateV2 {
   activeTemplateId: string;
   title: string;
   viewMode: ViewMode;
+  graphDimension: GraphDimension;
   rightViewportMode: RightViewportMode;
   subgradConvention: SubgradConvention;
   expressions: ExpressionItem[];

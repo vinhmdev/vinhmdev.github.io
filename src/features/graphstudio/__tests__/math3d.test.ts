@@ -4,12 +4,13 @@
  * - Multivariable JIT compiler (eval1/2/3, fillGrid2D, fillGrid3D)
  * - Explicit surface mesher, Parametric curve/surface meshers, Surface Nets implicit mesher
  * - Math Z-up <-> Three.js Y-up coordinate math & camera presets
- * - Worker execution in `math_3d` mode + Transferable ArrayBuffer extraction
+ * - Worker execution in `graphDimension === '3d'` mode + Transferable ArrayBuffer extraction
  * - 6 curated 3D templates (M3D-01..M3D-06), 3D quick formulas, URL codec round-trip & backward compatibility
  * - SSR `renderToString` smoke tests verifying zero Three.js runtime execution on server
  */
 import { createRef, h } from 'preact';
 import renderToString from 'preact-render-to-string';
+import katex from 'katex';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import enDict from '../i18n/en.json';
 
@@ -42,7 +43,10 @@ import {
   sampleParametricCurve3D,
 } from '../core/geometry3d/parametric-mesher';
 import { classifyLatexExpression } from '../core/parser/ast-classifier';
-import { parseLatexToMathJson } from '../core/parser/cortex-setup';
+import {
+  formatExpressionForKatex,
+  parseLatexToMathJson,
+} from '../core/parser/cortex-setup';
 import {
   isMath3DTemplateId,
   isMathTemplateId,
@@ -56,8 +60,14 @@ import {
   mathToThree,
   threeToMath,
 } from '../renderers/math3d/three-types';
+import { exportDualViewportPng } from '../renderers/image-exporter';
 import { createInitialGraphState, graphStore } from '../state/store';
-import { decodeStateFromUrlHashSync, encodeStateToUrlHashSync } from '../state/url-codec';
+import {
+  decodeStateFromUrlHashSync,
+  encodeStateToUrlHashSync,
+  migrateSchemaToV2,
+  packStateToCompactV2,
+} from '../state/url-codec';
 import { CommunityGalleryDrawer } from '../ui/CommunityGalleryDrawer';
 import { DualViewportPanel } from '../ui/DualViewportPanel';
 import { ExpressionSidebar } from '../ui/ExpressionSidebar';
@@ -430,13 +440,14 @@ describe('Coordinate Mapping, Compute Worker, Transferables, Templates & URL Cod
     }
   });
 
-  it('executes worker in math_3d mode for all 3D kinds, skips ML loss grid, computes partials & extracts transferables', () => {
+  it('executes worker in graphDimension=3d mode for all 3D kinds, skips ML loss grid in full Graph view, computes both in Split view & extracts transferables', () => {
     const base = createInitialGraphState('T-00');
     const res = executeComputeJob({
       type: 'EVALUATE_FRAME',
       seq: 1,
-      rightViewportMode: 'math_3d',
-      viewMode: 'optimization',
+      graphDimension: '3d',
+      rightViewportMode: 'loss_surface',
+      viewMode: 'inference',
       viewport3D: DEFAULT_VIEWPORT_3D,
       expressions: [
         {
@@ -520,7 +531,7 @@ describe('Coordinate Mapping, Compute Worker, Transferables, Templates & URL Cod
       hoveredDataPointId: null,
     });
 
-    // ML loss grid skipped in math_3d mode
+    // ML loss grid skipped in full-screen 3D Graph ('inference') mode
     expect(res.lossGrid.length).toBe(0);
     expect(res.trajectories.adam.length).toBe(0);
     expect(res.math3DPackets?.length).toBe(8);
@@ -554,8 +565,9 @@ describe('Coordinate Mapping, Compute Worker, Transferables, Templates & URL Cod
     const clipRes = executeComputeJob({
       type: 'EVALUATE_FRAME',
       seq: 2,
-      rightViewportMode: 'math_3d',
-      viewMode: 'optimization',
+      graphDimension: '3d',
+      rightViewportMode: 'loss_surface',
+      viewMode: 'inference',
       viewport3D: { xMin: -5, xMax: 5, yMin: -5, yMax: 5, zMin: -5, zMax: 5 },
       expressions: [
         {
@@ -594,21 +606,125 @@ describe('Coordinate Mapping, Compute Worker, Transferables, Templates & URL Cod
         }
       }
     }
+
+    // Split view ('dual') with graphDimension='3d' computes BOTH 3D geometry AND ML Loss Surface + Optimizer Race
+    const mlBase = createInitialGraphState('T-01');
+    const dualRes = executeComputeJob({
+      type: 'EVALUATE_FRAME',
+      seq: 3,
+      graphDimension: '3d',
+      rightViewportMode: 'loss_surface',
+      viewMode: 'dual',
+      viewport3D: DEFAULT_VIEWPORT_3D,
+      expressions: [
+        ...mlBase.expressions,
+        {
+          id: 'surf-1',
+          latex: 'z = \\sin(x) \\cdot \\cos(y)',
+          color: '#a855f7',
+          visible: true,
+          showFirstDerivative: false,
+          showSecondDerivative: false,
+        },
+      ],
+      paramValues: { w: 1, b: 0 },
+      symbolOverrides: mlBase.symbolOverrides,
+      subgradConvention: mlBase.subgradConvention,
+      leftViewport: mlBase.leftViewport,
+      rightViewport: mlBase.rightViewport,
+      screenWidth: 640,
+      screenHeight: 480,
+      dataPoints: mlBase.dataPoints,
+      lossKind: mlBase.lossKind,
+      regularizationKind: mlBase.regularizationKind,
+      regularizationRadius: mlBase.regularizationRadius,
+      batchNormEnabled: false,
+      optimizerRace: mlBase.optimizerRace,
+      hoveredDataPointId: null,
+    });
+    expect(dualRes.math3DPackets?.length).toBe(mlBase.expressions.length + 1);
+    expect(dualRes.lossGrid.length).toBeGreaterThan(0);
+    expect(dualRes.trajectories.adam.length).toBeGreaterThan(0);
+
+    // Pure 3D template (M3D-01, empty dataPoints, explicit_3d only) switched to 'dual' or 'optimization'
+    // computes Loss Surface safely without NaN or throwing
+    const m3dInit = createInitialGraphState('M3D-01');
+    const m3dDualRes = executeComputeJob({
+      type: 'EVALUATE_FRAME',
+      seq: 4,
+      graphDimension: '3d',
+      rightViewportMode: 'loss_surface',
+      viewMode: 'dual',
+      viewport3D: m3dInit.viewport3D,
+      expressions: m3dInit.expressions,
+      paramValues: { a: 1.8, b: 0.8 },
+      symbolOverrides: {},
+      subgradConvention: 'zero',
+      leftViewport: m3dInit.leftViewport,
+      rightViewport: m3dInit.rightViewport,
+      screenWidth: 640,
+      screenHeight: 480,
+      dataPoints: [],
+      lossKind: 'mse',
+      regularizationKind: 'none',
+      regularizationRadius: 1.5,
+      batchNormEnabled: false,
+      optimizerRace: m3dInit.optimizerRace,
+      hoveredDataPointId: null,
+    });
+    expect(m3dDualRes.math3DPackets?.length).toBe(1);
+    expect(m3dDualRes.lossGrid.length).toBeGreaterThan(0);
+    expect(Number.isFinite(m3dDualRes.trainLoss)).toBe(true);
+    expect(m3dDualRes.trajectories.adam.length).toBeGreaterThan(0);
+
+    const m3dOptRes = executeComputeJob({
+      type: 'EVALUATE_FRAME',
+      seq: 5,
+      graphDimension: '3d',
+      rightViewportMode: 'loss_surface',
+      viewMode: 'optimization',
+      viewport3D: m3dInit.viewport3D,
+      expressions: m3dInit.expressions,
+      paramValues: { a: 1.8, b: 0.8 },
+      symbolOverrides: {},
+      subgradConvention: 'zero',
+      leftViewport: m3dInit.leftViewport,
+      rightViewport: m3dInit.rightViewport,
+      screenWidth: 640,
+      screenHeight: 480,
+      dataPoints: [],
+      lossKind: 'mse',
+      regularizationKind: 'none',
+      regularizationRadius: 1.5,
+      batchNormEnabled: false,
+      optimizerRace: m3dInit.optimizerRace,
+      hoveredDataPointId: null,
+    });
+    expect(m3dOptRes.math3DPackets).toBeUndefined();
+    expect(m3dOptRes.lossGrid.length).toBeGreaterThan(0);
+    expect(Number.isFinite(m3dOptRes.trainLoss)).toBe(true);
   });
 
-  it('validates all 6 3D templates (M3D-01..M3D-06), 3D quick formulas, and math template defaults', () => {
+  it('validates all 6 3D templates (M3D-01..M3D-06), 3D quick formulas, and math template defaults (preserving Loss Surface)', () => {
     expect(MATH_3D_TEMPLATES.length).toBe(6);
-    expect(createInitialGraphState('T-00').rightViewportMode).toBe('math_3d');
+    const blank = createInitialGraphState('T-00');
+    expect(blank.viewMode).toBe('inference');
+    expect(blank.graphDimension).toBe('2d');
+    expect(blank.rightViewportMode).toBe('loss_surface');
     for (const tpl of MATH_TEMPLATES) {
-      expect(createInitialGraphState(tpl.id).rightViewportMode).toBe('math_3d');
+      const mInit = createInitialGraphState(tpl.id);
+      expect(mInit.viewMode).toBe('inference');
+      expect(mInit.graphDimension).toBe('2d');
+      expect(mInit.rightViewportMode).toBe('loss_surface');
     }
 
     for (const tpl of MATH_3D_TEMPLATES) {
       expect(isMathTemplateId(tpl.id)).toBe(true);
       expect(isMath3DTemplateId(tpl.id)).toBe(true);
       const init = createInitialGraphState(tpl.id);
-      expect(init.rightViewportMode).toBe('math_3d');
-      expect(init.viewMode).toBe('optimization');
+      expect(init.graphDimension).toBe('3d');
+      expect(init.viewMode).toBe('inference');
+      expect(init.rightViewportMode).toBe('loss_surface');
       const paramValues: Record<string, number> = {};
       for (const [k, sl] of Object.entries(init.sliders)) {
         paramValues[k] = sl.value;
@@ -616,6 +732,7 @@ describe('Coordinate Mapping, Compute Worker, Transferables, Templates & URL Cod
       const res = executeComputeJob({
         type: 'EVALUATE_FRAME',
         seq: 1,
+        graphDimension: init.graphDimension,
         rightViewportMode: init.rightViewportMode,
         viewMode: init.viewMode,
         viewport3D: init.viewport3D,
@@ -668,7 +785,9 @@ describe('Coordinate Mapping, Compute Worker, Transferables, Templates & URL Cod
 
     const decoded = decodeStateFromUrlHashSync(hash, createInitialGraphState('T-00'));
     expect(decoded).not.toBeNull();
-    expect(decoded!.rightViewportMode).toBe('math_3d');
+    expect(decoded!.graphDimension).toBe('3d');
+    expect(decoded!.viewMode).toBe('inference');
+    expect(decoded!.rightViewportMode).toBe('loss_surface');
     expect(decoded!.viewport3D).toEqual(st.viewport3D);
     expect(decoded!.camera3D).toEqual(st.camera3D);
     expect(decoded!.show3DAxes).toBe(true);
@@ -687,9 +806,54 @@ describe('Coordinate Mapping, Compute Worker, Transferables, Templates & URL Cod
     const mlHash = encodeStateToUrlHashSync(mlState);
     const mlDecoded = decodeStateFromUrlHashSync(mlHash, createInitialGraphState('T-00'));
     expect(mlDecoded).not.toBeNull();
+    expect(mlDecoded!.graphDimension).toBe('2d');
     expect(mlDecoded!.rightViewportMode).toBe('loss_surface');
     expect(mlDecoded!.viewport3D).toBeUndefined();
     expect(mlDecoded!.camera3D).toBeUndefined();
+
+    // Legacy URL/JSON migration: rightViewportMode === 'math_3d' migrates to graphDimension + rightViewportMode='loss_surface'
+    const legacyOptCompact = packStateToCompactV2(st) as unknown as Record<string, unknown>;
+    delete legacyOptCompact.gd;
+    (legacyOptCompact.m as unknown[])[2] = 'optimization';
+    (legacyOptCompact.m as unknown[])[3] = 'math_3d';
+    const migratedOpt = migrateSchemaToV2(legacyOptCompact, createInitialGraphState('T-00'));
+    expect(migratedOpt.graphDimension).toBe('3d');
+    expect(migratedOpt.viewMode).toBe('inference');
+    expect(migratedOpt.rightViewportMode).toBe('loss_surface');
+
+    const legacyDualCompact = packStateToCompactV2(st) as unknown as Record<string, unknown>;
+    delete legacyDualCompact.gd;
+    (legacyDualCompact.m as unknown[])[2] = 'dual';
+    (legacyDualCompact.m as unknown[])[3] = 'math_3d';
+    const migratedDual = migrateSchemaToV2(legacyDualCompact, createInitialGraphState('T-00'));
+    expect(migratedDual.graphDimension).toBe('3d');
+    expect(migratedDual.viewMode).toBe('dual');
+    expect(migratedDual.rightViewportMode).toBe('loss_surface');
+
+    // Legacy 2D T-00 session (viewMode='inference', rightViewportMode='math_3d', no 3D metadata) stays 2D
+    const legacy2DCompact = packStateToCompactV2(createInitialGraphState('T-00')) as unknown as Record<
+      string,
+      unknown
+    >;
+    delete legacy2DCompact.gd;
+    (legacy2DCompact.m as unknown[])[2] = 'inference';
+    (legacy2DCompact.m as unknown[])[3] = 'math_3d';
+    const migrated2D = migrateSchemaToV2(legacy2DCompact, createInitialGraphState('T-00'));
+    expect(migrated2D.graphDimension).toBe('2d');
+    expect(migrated2D.viewMode).toBe('inference');
+    expect(migrated2D.rightViewportMode).toBe('loss_surface');
+
+    // Legacy raw JSON export migration
+    const legacyJson = {
+      ...st,
+      viewMode: 'optimization',
+      rightViewportMode: 'math_3d',
+      graphDimension: undefined,
+    };
+    const migratedJson = migrateSchemaToV2(legacyJson, createInitialGraphState('T-00'));
+    expect(migratedJson.graphDimension).toBe('3d');
+    expect(migratedJson.viewMode).toBe('inference');
+    expect(migratedJson.rightViewportMode).toBe('loss_surface');
   });
 });
 
@@ -728,6 +892,10 @@ describe('SSR renderToString Smoke Tests for 3D UI Components', () => {
       })
     );
     expect(m3dHtml).toContain('data-testid="math3d-canvas"');
+    expect(m3dHtml).toContain('data-testid="math3d-top-toolbar"');
+    expect(m3dHtml).toContain('top-2 left-2 right-2');
+    expect(m3dHtml).not.toContain('bottom-2.5 left-2.5');
+    expect(m3dHtml).toContain(enDict.math3d_preset_reset);
     expect(m3dHtml).toContain(enDict.math3d_preset_iso);
     expect(m3dHtml).toContain(enDict.math3d_proj_persp);
     expect(m3dHtml).toContain('∂z/∂x');
@@ -737,12 +905,38 @@ describe('SSR renderToString Smoke Tests for 3D UI Components', () => {
         storeState: graphStore.getState(),
         isDark: false,
         leftCanvasRef: leftRef,
+        leftMath3DCanvasRef: math3dRef,
         rightGlCanvasRef: rightGlRef,
         rightOverlayCanvasRef: rightOverlayRef,
-        rightMath3DCanvasRef: math3dRef,
       })
     );
     expect(dualHtml).toContain('data-testid="math3d-canvas"');
+    expect(dualHtml).toContain('data-testid="math3d-top-toolbar"');
+    expect(dualHtml).toContain('data-testid="graph-dimension-toggle"');
+    expect(dualHtml).toContain(enDict.view3d_options_btn);
+    expect(dualHtml.match(/title="3D Options"/g)?.length).toBe(1);
+    expect(dualHtml.match(/top-2 left-2 right-2/g)?.length).toBe(1);
+
+    // Split mode ('dual') renders 3D Graph on left AND Loss Surface on right simultaneously
+    graphStore.getState().setViewMode('dual');
+    const splitHtml = renderToString(
+      h(DualViewportPanel, {
+        storeState: graphStore.getState(),
+        isDark: false,
+        leftCanvasRef: leftRef,
+        leftMath3DCanvasRef: math3dRef,
+        rightGlCanvasRef: rightGlRef,
+        rightOverlayCanvasRef: rightOverlayRef,
+      })
+    );
+    expect(splitHtml).toContain('data-testid="math3d-top-toolbar"');
+    expect(splitHtml).toContain('data-testid="graph-dimension-toggle"');
+    expect(splitHtml).toContain(enDict.view3d_options_btn);
+    expect(splitHtml).toContain(enDict.loss_options_btn);
+    expect(splitHtml).toContain('Loss:');
+    expect(splitHtml.match(/title="3D Options"/g)?.length).toBe(1);
+    expect(splitHtml.match(/top-2 left-2 right-2/g)?.length).toBe(2);
+    graphStore.getState().setViewMode('inference');
 
     const toolbarHtml = renderToString(
       h(ToolbarSubheader, {
@@ -753,7 +947,9 @@ describe('SSR renderToString Smoke Tests for 3D UI Components', () => {
         onToast: () => {},
       })
     );
-    expect(toolbarHtml).toContain(enDict.view_optimization_math3d);
+    expect(toolbarHtml).toContain(enDict.view_inference);
+    expect(toolbarHtml).toContain(enDict.view_optimization);
+    expect(toolbarHtml).toContain(enDict.view_dual);
 
     const sidebarHtml = renderToString(
       h(ExpressionSidebar, {
@@ -799,98 +995,117 @@ describe('Atomic 3D Auto-Switch, Single-Step Undo & Implicit LOD', () => {
     graphStore.getState().selectTemplate('T-00');
   });
 
-  it('auto-switches to dual/3D on addExpression & updateExpressionLatex and reverts cleanly in 1 Undo step', () => {
-    // 1. T-00 starts in 2D ('inference') with 2 visible 2D curves
+  it('auto-switches Graph pane 2D -> 3D without overwriting rightViewportMode on addExpression & updateExpressionLatex and reverts cleanly in 1 Undo step', () => {
+    // 1. T-00 starts in 2D ('inference') with Loss Surface preserved on the right
     const init = graphStore.getState();
     expect(init.graph.viewMode).toBe('inference');
+    expect(init.graph.graphDimension).toBe('2d');
+    expect(init.graph.rightViewportMode).toBe('loss_surface');
     expect(init.graph.expressions.length).toBe(2);
     const undoDepth0 = init.undoStack.length;
 
-    // Adding a 3D expression alongside visible 2D curves switches atomically to 'dual' + 'math_3d'
+    // Adding a 3D expression switches Graph pane 2D -> 3D atomically without overwriting rightViewportMode
     init.addExpression('z = a \\cdot \\sin(x) \\cdot \\cos(y)', 'Wave 3D');
     const afterAdd = graphStore.getState();
-    expect(afterAdd.graph.viewMode).toBe('dual');
-    expect(afterAdd.graph.rightViewportMode).toBe('math_3d');
+    expect(afterAdd.graph.viewMode).toBe('inference');
+    expect(afterAdd.graph.graphDimension).toBe('3d');
+    expect(afterAdd.graph.rightViewportMode).toBe('loss_surface');
     expect(afterAdd.graph.expressions.length).toBe(3);
     expect(afterAdd.undoStack.length).toBe(undoDepth0 + 1);
 
-    // Single Ctrl+Z cleanly undoes BOTH the added expression AND the viewport switch
+    // Single Ctrl+Z cleanly undoes BOTH the added expression AND the 2D -> 3D switch
     afterAdd.undo();
     const afterUndoAdd = graphStore.getState();
     expect(afterUndoAdd.graph.viewMode).toBe('inference');
+    expect(afterUndoAdd.graph.graphDimension).toBe('2d');
     expect(afterUndoAdd.graph.expressions.length).toBe(2);
 
     // Redo restores both in 1 step
     afterUndoAdd.redo();
-    expect(graphStore.getState().graph.viewMode).toBe('dual');
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
     expect(graphStore.getState().graph.expressions.length).toBe(3);
     graphStore.getState().undo();
 
-    // 2. Manual updateExpressionLatex on expr-2 (with expr-1 still visible 2D) -> 'dual' + 1-step Undo
+    // 2. Manual updateExpressionLatex on expr-2 -> switches Graph pane to 3D + 1-step Undo
     const expr2Id = graphStore.getState().graph.expressions[1].id;
     const origExpr2Latex = graphStore.getState().graph.expressions[1].latex;
     const undoDepth1 = graphStore.getState().undoStack.length;
     graphStore
       .getState()
       .updateExpressionLatex(expr2Id, 'r(t) = (\\cos(t), \\sin(t), 0.3 \\cdot t)');
-    expect(graphStore.getState().graph.viewMode).toBe('dual');
-    expect(graphStore.getState().graph.rightViewportMode).toBe('math_3d');
+    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
+    expect(graphStore.getState().graph.rightViewportMode).toBe('loss_surface');
     expect(graphStore.getState().undoStack.length).toBe(undoDepth1 + 1);
 
     graphStore.getState().undo();
-    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
     expect(graphStore.getState().graph.expressions[1].latex).toBe(origExpr2Latex);
 
-    // 3. No visible 2D curves left -> auto-switches to full 3D ('optimization') + 1-step Undo
+    // 3. Clearing all and adding a 3D implicit surface -> stays in Graph pane ('inference') with graphDimension='3d'
     graphStore.getState().clearAllExpressions();
-    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
     const undoDepth2 = graphStore.getState().undoStack.length;
     graphStore.getState().addExpression('x^2 + y^2 + z^2 = 9', 'Sphere');
-    expect(graphStore.getState().graph.viewMode).toBe('optimization');
-    expect(graphStore.getState().graph.rightViewportMode).toBe('math_3d');
+    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
+    expect(graphStore.getState().graph.rightViewportMode).toBe('loss_surface');
     expect(graphStore.getState().undoStack.length).toBe(undoDepth2 + 1);
 
     graphStore.getState().undo();
-    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
     expect(graphStore.getState().graph.expressions.length).toBe(0);
 
-    // 4. Editing a single expression from 2D to 3D with no other visible 2D curves -> 'optimization'
+    // 4. Editing a single expression from 2D to 3D -> switches graphDimension to '3d' + 1-step Undo
     graphStore.getState().addExpression('\\sin(x)', 'f(x)');
-    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
     const soleId = graphStore.getState().graph.expressions[0].id;
     const undoDepth3 = graphStore.getState().undoStack.length;
     graphStore.getState().updateExpressionLatex(soleId, 'z = x^2 - y^2');
-    expect(graphStore.getState().graph.viewMode).toBe('optimization');
-    expect(graphStore.getState().graph.rightViewportMode).toBe('math_3d');
+    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
+    expect(graphStore.getState().graph.rightViewportMode).toBe('loss_surface');
     expect(graphStore.getState().undoStack.length).toBe(undoDepth3 + 1);
 
     graphStore.getState().undo();
-    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
     expect(graphStore.getState().graph.expressions[0].latex).toBe('\\sin(x)');
 
     // 5. Edge cases: notes and invalid partial formulas must NOT auto-switch
     graphStore.getState().addExpressionsBatch([{ latex: 'z = x^2 + y^2', kind: 'note' }]);
-    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
     const noteId = graphStore.getState().graph.expressions[1].id;
     graphStore.getState().updateExpressionLatex(noteId, 'x^2 + y^2 + z^2 = 4');
-    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
 
     graphStore.getState().updateExpressionLatex(soleId, 'z = \\sin(');
-    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
 
-    // 6. ML template (rightViewportMode === 'loss_surface', viewMode === 'dual') switches right pane to 'math_3d' atomically
+    // 6. ML template (rightViewportMode === 'loss_surface', viewMode === 'dual'): switches left Graph pane to '3d' WITHOUT losing Loss Surface!
     graphStore.getState().selectTemplate('T-01');
     expect(graphStore.getState().graph.rightViewportMode).toBe('loss_surface');
     expect(graphStore.getState().graph.viewMode).toBe('dual');
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
     const undoDepthMl = graphStore.getState().undoStack.length;
     graphStore.getState().addExpression('\\vec{v} = (2, 1, 3)', 'v');
-    expect(graphStore.getState().graph.rightViewportMode).toBe('math_3d');
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
+    expect(graphStore.getState().graph.rightViewportMode).toBe('loss_surface');
     expect(graphStore.getState().graph.viewMode).toBe('dual');
     expect(graphStore.getState().undoStack.length).toBe(undoDepthMl + 1);
 
     graphStore.getState().undo();
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
     expect(graphStore.getState().graph.rightViewportMode).toBe('loss_surface');
     expect(graphStore.getState().graph.viewMode).toBe('dual');
+
+    // 7. Specialized ML template (T-03 softmax_simplex) in optimization-only mode reveals Split + 3D Graph while preserving softmax_simplex
+    graphStore.getState().selectTemplate('T-03');
+    graphStore.getState().setViewMode('optimization');
+    expect(graphStore.getState().graph.rightViewportMode).toBe('softmax_simplex');
+    graphStore.getState().addExpression('z = x^2 + y^2', 'paraboloid');
+    expect(graphStore.getState().graph.viewMode).toBe('dual');
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
+    expect(graphStore.getState().graph.rightViewportMode).toBe('softmax_simplex');
   });
 
   it('uses coarser adaptive LOD (res 20) for implicit 3D surfaces when interactive=true vs full res (32)', () => {
@@ -898,6 +1113,7 @@ describe('Atomic 3D Auto-Switch, Single-Step Undo & Implicit LOD', () => {
     const baseReq = {
       type: 'EVALUATE_FRAME' as const,
       seq: 1,
+      graphDimension: gyroid.graphDimension,
       rightViewportMode: gyroid.rightViewportMode,
       viewMode: gyroid.viewMode,
       viewport3D: gyroid.viewport3D,
@@ -934,42 +1150,48 @@ describe('Atomic 3D Auto-Switch, Single-Step Undo & Implicit LOD', () => {
     }
   });
 
-  it('auto-switches atomically for every 3D quick formula, bare f(x,y) coexistence, and note-to-math conversion', () => {
-    // Every item in QUICK_FORMULA_3D_GROUP triggers atomic 3D switch + 1-step Undo from T-00
+  it('auto-switches atomically for every 3D quick formula, manual 2D/3D toggle with bare f(x,y), and note-to-math conversion', () => {
+    // Every item in QUICK_FORMULA_3D_GROUP triggers atomic 2D -> 3D switch + 1-step Undo from T-00 without overwriting rightViewportMode
     for (const qf of QUICK_FORMULA_3D_GROUP.items) {
       graphStore.getState().selectTemplate('T-00');
       const undoBefore = graphStore.getState().undoStack.length;
       graphStore.getState().addExpression(qf.latex, qf.label);
-      expect(graphStore.getState().graph.rightViewportMode).toBe('math_3d');
-      expect(graphStore.getState().graph.viewMode).toBe('dual');
+      expect(graphStore.getState().graph.graphDimension).toBe('3d');
+      expect(graphStore.getState().graph.viewMode).toBe('inference');
+      expect(graphStore.getState().graph.rightViewportMode).toBe('loss_surface');
       expect(graphStore.getState().undoStack.length).toBe(undoBefore + 1);
       graphStore.getState().undo();
+      expect(graphStore.getState().graph.graphDimension).toBe('2d');
       expect(graphStore.getState().graph.viewMode).toBe('inference');
       expect(graphStore.getState().graph.expressions.length).toBe(2);
     }
 
-    // Bare f(x, y) becomes explicit_3d once math_3d is active, so adding another 3D expr switches to full 'optimization' (not empty 'dual')
+    // Bare f(x, y): in 2D mode y is a slider; toggling graphDimension -> '3d' drops y slider and treats it as explicit_3d
     graphStore.getState().selectTemplate('T-00');
     graphStore.getState().clearAllExpressions();
     graphStore.getState().addExpression('\\sin(x) \\cdot \\cos(y)', 'bare');
-    expect(graphStore.getState().graph.viewMode).toBe('inference');
-    graphStore.getState().addExpression('z = x^2 + y^2', 'paraboloid');
-    expect(graphStore.getState().graph.rightViewportMode).toBe('math_3d');
-    expect(graphStore.getState().graph.viewMode).toBe('optimization');
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
+    expect(graphStore.getState().graph.sliders['y']).toBeDefined();
+    graphStore.getState().setGraphDimension('3d');
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
+    expect(graphStore.getState().graph.sliders['y']).toBeUndefined();
+    graphStore.getState().setGraphDimension('2d');
+    expect(graphStore.getState().graph.sliders['y']).toBeDefined();
 
     // Converting a note containing a 3D formula into 'plot' atomically reveals 3D + 1-step Undo
     graphStore.getState().selectTemplate('T-00');
     graphStore.getState().clearAllExpressions();
     graphStore.getState().addExpressionsBatch([{ latex: 'z = x^2 - y^2', kind: 'note' }]);
     const noteId = graphStore.getState().graph.expressions[0].id;
-    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
     const undoBeforeConvert = graphStore.getState().undoStack.length;
     graphStore.getState().setExpressionKind(noteId, 'plot');
-    expect(graphStore.getState().graph.rightViewportMode).toBe('math_3d');
-    expect(graphStore.getState().graph.viewMode).toBe('optimization');
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
+    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.rightViewportMode).toBe('loss_surface');
     expect(graphStore.getState().undoStack.length).toBe(undoBeforeConvert + 1);
     graphStore.getState().undo();
-    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
     expect(graphStore.getState().graph.expressions[0].kind).toBe('note');
   });
 
@@ -1082,5 +1304,651 @@ describe('Atomic 3D Auto-Switch, Single-Step Undo & Implicit LOD', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('guards 2D/3D state transitions: preserves ML loss on full-screen 3D skip, clears stale probe/brush, reveals minimized pane, and avoids 3D fallback leaks on URL/JSON load', () => {
+    // 1. applyWorkerResult preserves valid ML loss buffers when full-screen 3D Graph skips loss computation
+    graphStore.getState().selectTemplate('T-01');
+    const gT01 = graphStore.getState().graph;
+    const mlRes = executeComputeJob({
+      type: 'EVALUATE_FRAME',
+      seq: 1,
+      expressions: gT01.expressions,
+      paramValues: { w: gT01.sliders.w.value, b: gT01.sliders.b.value },
+      symbolOverrides: gT01.symbolOverrides,
+      subgradConvention: gT01.subgradConvention,
+      leftViewport: gT01.leftViewport,
+      rightViewport: gT01.rightViewport,
+      screenWidth: 640,
+      screenHeight: 480,
+      dataPoints: gT01.dataPoints,
+      lossKind: gT01.lossKind,
+      regularizationKind: gT01.regularizationKind,
+      regularizationRadius: gT01.regularizationRadius,
+      batchNormEnabled: gT01.batchNormEnabled,
+      optimizerRace: gT01.optimizerRace,
+      hoveredDataPointId: null,
+      graphDimension: '2d',
+      rightViewportMode: 'loss_surface',
+      viewMode: 'dual',
+    });
+    graphStore.getState().applyWorkerResult(mlRes);
+    const savedTrainLoss = graphStore.getState().trainLoss;
+    expect(graphStore.getState().lossGrid.length).toBe(128 * 128);
+    expect(graphStore.getState().trajectories.adam.length).toBeGreaterThan(10);
+
+    // Switch to full-screen 3D Graph -> worker returns empty lossGrid, store must keep previous valid ML buffers
+    graphStore.getState().setViewMode('inference');
+    graphStore.getState().setGraphDimension('3d');
+    const full3DRes = executeComputeJob({
+      type: 'EVALUATE_FRAME',
+      seq: 2,
+      expressions: gT01.expressions,
+      paramValues: { w: gT01.sliders.w.value, b: gT01.sliders.b.value },
+      symbolOverrides: gT01.symbolOverrides,
+      subgradConvention: gT01.subgradConvention,
+      leftViewport: gT01.leftViewport,
+      rightViewport: gT01.rightViewport,
+      screenWidth: 640,
+      screenHeight: 480,
+      dataPoints: gT01.dataPoints,
+      lossKind: gT01.lossKind,
+      regularizationKind: gT01.regularizationKind,
+      regularizationRadius: gT01.regularizationRadius,
+      batchNormEnabled: gT01.batchNormEnabled,
+      optimizerRace: gT01.optimizerRace,
+      hoveredDataPointId: null,
+      graphDimension: '3d',
+      rightViewportMode: 'loss_surface',
+      viewMode: 'inference',
+      viewport3D: DEFAULT_VIEWPORT_3D,
+    });
+    expect(full3DRes.lossGrid.length).toBe(0);
+    graphStore.getState().applyWorkerResult(full3DRes);
+    expect(graphStore.getState().lossGrid.length).toBe(128 * 128);
+    expect(graphStore.getState().trainLoss).toBe(savedTrainLoss);
+    expect(graphStore.getState().trajectories.adam.length).toBeGreaterThan(10);
+
+    // 2. Auto-3D switch reveals Left Graph pane even if Right pane was maximized (mobileTab === 'loss')
+    graphStore.getState().selectTemplate('T-01');
+    graphStore.getState().setMobileTab('loss');
+    expect(graphStore.getState().mobileTab).toBe('loss');
+    graphStore.getState().addExpression('z = \\sin(x) \\cdot \\cos(y)', 'wave');
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
+    expect(graphStore.getState().graph.viewMode).toBe('dual');
+    expect(graphStore.getState().graph.rightViewportMode).toBe('loss_surface');
+    expect(graphStore.getState().mobileTab).toBe('split');
+
+    // Clicking Split resets mobileTab back to 'split' if a pane was previously maximized
+    graphStore.getState().setMobileTab('data');
+    graphStore.getState().setViewMode('inference');
+    graphStore.getState().setViewMode('dual');
+    expect(graphStore.getState().mobileTab).toBe('split');
+
+    // 3. Undo/Redo clears stale math3DProbe; setBrushActive(true) reveals 2D canvas; 2D -> 3D clears brushActive
+    graphStore.getState().selectTemplate('M3D-01');
+    graphStore.getState().setMath3DProbe({
+      exprId: 'm3d-1',
+      label: 'wave',
+      color: '#f97316',
+      x: 1,
+      y: 2,
+      z: 0.5,
+      nx: 0,
+      ny: 0,
+      nz: 1,
+    });
+    expect(graphStore.getState().math3DProbe).not.toBeNull();
+    graphStore.getState().setGraphDimension('2d');
+    expect(graphStore.getState().math3DProbe).toBeNull();
+    graphStore.getState().undo();
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
+    graphStore.getState().setMath3DProbe({
+      exprId: 'm3d-1',
+      label: 'wave',
+      color: '#f97316',
+      x: 0,
+      y: 0,
+      z: 0,
+      nx: 0,
+      ny: 0,
+      nz: 1,
+    });
+    graphStore.getState().redo();
+    expect(graphStore.getState().math3DProbe).toBeNull();
+
+    // Activating Brush in 3D or Loss Surface mode switches cleanly to 2D Graph pane
+    graphStore.getState().selectTemplate('M3D-01');
+    graphStore.getState().setBrushActive(true);
+    expect(graphStore.getState().brushActive).toBe(true);
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
+    expect(graphStore.getState().graph.viewMode).toBe('inference');
+    graphStore.getState().setGraphDimension('3d');
+    expect(graphStore.getState().brushActive).toBe(false);
+
+    // 4. Decoding a 2D URL or JSON while fallbackBase is a 3D template never leaks 3D camera/bounds/probe
+    const m3dBase = {
+      ...createInitialGraphState('M3D-01'),
+      camera3D: {
+        position: [12, 12, 9] as [number, number, number],
+        target: [0, 0, 0] as [number, number, number],
+        projection: 'orthographic' as const,
+      },
+      show3DProbe: true,
+    };
+    const t01State = createInitialGraphState('T-01');
+    const t01Hash = encodeStateToUrlHashSync(t01State);
+    const decodedT01 = decodeStateFromUrlHashSync(t01Hash, m3dBase);
+    expect(decodedT01).not.toBeNull();
+    expect(decodedT01!.graphDimension).toBe('2d');
+    expect(decodedT01!.viewport3D).toBeUndefined();
+    expect(decodedT01!.camera3D).toBeUndefined();
+    expect(decodedT01!.show3DProbe).toBeUndefined();
+
+    const importedT01Json = migrateSchemaToV2(JSON.parse(JSON.stringify(t01State)), m3dBase);
+    expect(importedT01Json.graphDimension).toBe('2d');
+    expect(importedT01Json.viewport3D).toBeUndefined();
+    expect(importedT01Json.camera3D).toBeUndefined();
+    expect(importedT01Json.show3DProbe).toBeUndefined();
+
+    const importedLegacyV1 = migrateSchemaToV2(
+      { v: 1, title: 'Legacy V1', expressions: t01State.expressions },
+      m3dBase
+    );
+    expect(importedLegacyV1.graphDimension).toBe('2d');
+    expect(importedLegacyV1.rightViewportMode).toBe('loss_surface');
+    expect(importedLegacyV1.viewport3D).toBeUndefined();
+    expect(importedLegacyV1.show3DProbe).toBeUndefined();
+  });
+
+  it('composites PNG exports accurately across Graph 2D, Graph 3D, Loss Surface, Split 3D+Loss (mismatched DPR), and hidden GL canvas', () => {
+    interface FakeCanvas {
+      width: number;
+      height: number;
+      clientWidth: number;
+      classList: { contains: (cls: string) => boolean };
+      id: string;
+    }
+
+    const makeCanvas = (
+      id: string,
+      width: number,
+      height: number,
+      clientWidth: number,
+      hidden = false
+    ): HTMLCanvasElement =>
+      ({
+        id,
+        width,
+        height,
+        clientWidth,
+        classList: { contains: (cls: string) => hidden && cls === 'hidden' },
+      }) as unknown as HTMLCanvasElement;
+
+    const draws: Array<{ id: string; x: number; y: number; w: number; h: number }> = [];
+    let lastOutWidth = 0;
+    let lastOutHeight = 0;
+    let lastDownload = '';
+    let clickCount = 0;
+
+    const fakeDocument = {
+      createElement: (tag: string) => {
+        if (tag === 'canvas') {
+          const out = {
+            width: 0,
+            height: 0,
+            getContext: () => ({
+              fillStyle: '',
+              font: '',
+              fillRect: () => {},
+              fillText: () => {},
+              drawImage: (img: FakeCanvas, x: number, y: number, w: number, h: number) => {
+                draws.push({ id: img.id, x, y, w, h });
+              },
+            }),
+            toDataURL: () => {
+              lastOutWidth = out.width;
+              lastOutHeight = out.height;
+              return 'data:image/png;base64,FAKE';
+            },
+          };
+          return out;
+        }
+        return {
+          href: '',
+          download: '',
+          click() {
+            lastDownload = this.download;
+            clickCount++;
+          },
+        };
+      },
+    };
+
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = fakeDocument;
+    try {
+      // 1. Graph 2D only
+      draws.length = 0;
+      exportDualViewportPng({
+        leftCanvas: makeCanvas('left2d', 1440, 1040, 720),
+        leftMath3DCanvas: null,
+        rightGlCanvas: null,
+        rightOverlayCanvas: null,
+        title: 'Graph 2D',
+        primaryLatex: '\\sin(x)',
+        isDark: true,
+      });
+      expect(lastOutWidth).toBe(1440);
+      expect(lastOutHeight).toBe(1040 + 112); // headerH = 56 * 2
+      expect(draws).toEqual([{ id: 'left2d', x: 0, y: 112, w: 1440, h: 1040 }]);
+      expect(lastDownload).toBe('graphstudio-export.png');
+      expect(clickCount).toBe(1);
+
+      // 2. Graph 3D only (leftMath3DCanvas)
+      draws.length = 0;
+      exportDualViewportPng({
+        leftCanvas: null,
+        leftMath3DCanvas: makeCanvas('left3d', 1200, 900, 600),
+        rightGlCanvas: null,
+        rightOverlayCanvas: null,
+        title: 'Graph 3D',
+        primaryLatex: 'z = \\sin(x)\\cos(y)',
+        isDark: false,
+      });
+      expect(lastOutWidth).toBe(1200);
+      expect(lastOutHeight).toBe(900 + 112);
+      expect(draws).toEqual([{ id: 'left3d', x: 0, y: 112, w: 1200, h: 900 }]);
+
+      // 3. Loss Surface only
+      draws.length = 0;
+      exportDualViewportPng({
+        leftCanvas: null,
+        leftMath3DCanvas: null,
+        rightGlCanvas: makeCanvas('rightGl', 1400, 1000, 700),
+        rightOverlayCanvas: makeCanvas('rightOv', 1400, 1000, 700),
+        title: 'Loss Only',
+        primaryLatex: 'w x + b',
+        isDark: true,
+      });
+      expect(lastOutWidth).toBe(1400);
+      expect(lastOutHeight).toBe(1000 + 112);
+      expect(draws).toEqual([
+        { id: 'rightGl', x: 0, y: 112, w: 1400, h: 1000 },
+        { id: 'rightOv', x: 0, y: 112, w: 1400, h: 1000 },
+      ]);
+
+      // 4. Split 3D (2x DPR capped) + Loss Surface (3x DPR) -> right pane scales height to match left pane
+      draws.length = 0;
+      exportDualViewportPng({
+        leftCanvas: null,
+        leftMath3DCanvas: makeCanvas('left3d', 1000, 1200, 500),
+        rightGlCanvas: makeCanvas('rightGl', 1500, 1800, 500),
+        rightOverlayCanvas: makeCanvas('rightOv', 1500, 1800, 500),
+        title: 'Split 3D + Loss',
+        primaryLatex: 'z = x^2 - y^2',
+        isDark: true,
+      });
+      expect(lastOutWidth).toBe(2000);
+      expect(lastOutHeight).toBe(1200 + 112);
+      expect(draws).toEqual([
+        { id: 'left3d', x: 0, y: 112, w: 1000, h: 1200 },
+        { id: 'rightGl', x: 1000, y: 112, w: 1000, h: 1200 },
+        { id: 'rightOv', x: 1000, y: 112, w: 1000, h: 1200 },
+      ]);
+
+      // 5. Split 2D + Specialized ML view (rightGlCanvas hidden, rightOverlayCanvas visible)
+      draws.length = 0;
+      exportDualViewportPng({
+        leftCanvas: makeCanvas('left2d', 1000, 800, 500),
+        leftMath3DCanvas: null,
+        rightGlCanvas: makeCanvas('rightGl', 1000, 800, 500, true),
+        rightOverlayCanvas: makeCanvas('rightOv', 1000, 800, 500),
+        title: 'Split ML',
+        primaryLatex: 'softmax',
+        isDark: true,
+      });
+      expect(lastOutWidth).toBe(2000);
+      expect(draws).toEqual([
+        { id: 'left2d', x: 0, y: 112, w: 1000, h: 800 },
+        { id: 'rightOv', x: 1000, y: 112, w: 1000, h: 800 },
+      ]);
+
+      // 6. Hidden rightGlCanvas alone with no overlay does not leave a blank ghost right pane
+      draws.length = 0;
+      exportDualViewportPng({
+        leftCanvas: makeCanvas('left2d', 1000, 800, 500),
+        leftMath3DCanvas: null,
+        rightGlCanvas: makeCanvas('rightGl', 1000, 800, 500, true),
+        rightOverlayCanvas: null,
+        title: 'Left Only',
+        primaryLatex: 'x^2',
+        isDark: false,
+      });
+      expect(lastOutWidth).toBe(1000);
+      expect(draws).toEqual([{ id: 'left2d', x: 0, y: 112, w: 1000, h: 800 }]);
+    } finally {
+      if (prevDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDocument;
+      }
+    }
+  });
+});
+
+describe('Unicode Mathematical Notation & z = sin(√(x² + y²)) Support', () => {
+  beforeEach(() => {
+    graphStore.getState().selectTemplate('T-00');
+  });
+
+  it('classifies, evaluates, differentiates, and auto-switches 3D for z = sin(√(x² + y²))', () => {
+    const unicodeLatex = 'z = sin(√(x² + y²))';
+    const cls = classifyLatexExpression(unicodeLatex);
+    expect(cls.valid).toBe(true);
+    expect(cls.plotKind).toBe('explicit_3d');
+    expect(cls.independentVars).toEqual(['x', 'y']);
+    expect(cls.symbols.filter((s) => s.role === 'param')).toHaveLength(0);
+
+    // Compile & evaluate exact surface heights
+    const kernel = compileMultivarKernel(cls.stabilizedExpr, ['x', 'y']);
+    expect(kernel.eval2(0, 0, {})).toBeCloseTo(0, 6);
+    expect(kernel.eval2(Math.PI / 2, 0, {})).toBeCloseTo(1, 6);
+    expect(kernel.eval2(3, 4, {})).toBeCloseTo(Math.sin(5), 6);
+
+    // Execute full 3D compute worker pipeline (mesh + symbolic partial derivatives)
+    const init = createInitialGraphState('T-00');
+    const res = executeComputeJob({
+      type: 'EVALUATE_FRAME',
+      seq: 1,
+      expressions: [
+        {
+          id: 'u-radial-sin',
+          latex: unicodeLatex,
+          kind: 'plot',
+          label: 'z',
+          color: '#f97316',
+          visible: true,
+          lineStyle: 'solid',
+          lineWidth: 2.5,
+          showFirstDerivative: true,
+          showSecondDerivative: false,
+          fitLoss: false,
+        },
+      ],
+      paramValues: {},
+      paramBounds: {},
+      symbolOverrides: {},
+      subgradConvention: 'zero',
+      leftViewport: init.leftViewport,
+      rightViewport: init.rightViewport,
+      screenWidth: 640,
+      screenHeight: 480,
+      dataPoints: [],
+      lossKind: init.lossKind,
+      regularizationKind: init.regularizationKind,
+      regularizationRadius: init.regularizationRadius,
+      batchNormEnabled: false,
+      optimizerRace: init.optimizerRace,
+      hoveredDataPointId: null,
+      graphDimension: '3d',
+      viewMode: 'inference',
+      viewport3D: DEFAULT_VIEWPORT_3D,
+    });
+
+    const pkt = res.math3DPackets?.[0];
+    expect(pkt?.kind).toBe('surface');
+    if (pkt?.kind === 'surface') {
+      expect(pkt.positions.length).toBeGreaterThan(300);
+      expect(pkt.indices.length).toBeGreaterThan(300);
+      expect(pkt.partialDxLatex).toBeDefined();
+      expect(pkt.partialDyLatex).toBeDefined();
+    }
+
+    // Store auto-switches 2D -> 3D without overwriting rightViewportMode on addExpression & updateExpressionLatex
+    graphStore.getState().addExpression(unicodeLatex, 'z');
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
+    expect(graphStore.getState().graph.rightViewportMode).toBe('loss_surface');
+
+    graphStore.getState().selectTemplate('T-00');
+    const firstId = graphStore.getState().graph.expressions[0].id;
+    graphStore.getState().updateExpressionLatex(firstId, unicodeLatex);
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
+    expect(graphStore.getState().graph.rightViewportMode).toBe('loss_surface');
+  });
+
+  it('supports Unicode superscripts, radicals, operators, Greek symbols, and KaTeX formatting across 2D & 3D', () => {
+    // 1. Implicit 3D sphere with Unicode superscripts
+    const sphereCls = classifyLatexExpression('x² + y² + z² = 9');
+    expect(sphereCls.valid).toBe(true);
+    expect(sphereCls.plotKind).toBe('implicit_3d');
+
+    // 2. Nested Unicode radical 3D surface
+    const nestedCls = classifyLatexExpression('z = sin(√(1 + √(x² + y²)))');
+    expect(nestedCls.valid).toBe(true);
+    expect(nestedCls.plotKind).toBe('explicit_3d');
+    const nestedK = compileMultivarKernel(nestedCls.stabilizedExpr, ['x', 'y']);
+    expect(nestedK.eval2(0, 0, {})).toBeCloseTo(Math.sin(1), 6);
+    expect(nestedK.eval2(3, 4, {})).toBeCloseTo(Math.sin(Math.sqrt(6)), 6);
+
+    // 3. 2D Unicode expressions: bare radical, cube, minus, middle dot, times, division, Pi, negative superscript, cube root
+    const c2dA = classifyLatexExpression('y = √x + x³ − 2·x');
+    expect(c2dA.valid).toBe(true);
+    expect(c2dA.plotKind).toBe('curve_2d');
+    const k2dA = compileMultivarKernel(c2dA.stabilizedExpr, ['x']);
+    expect(k2dA.eval1(4, {})).toBeCloseTo(2 + 64 - 8, 6);
+
+    const c2dB = classifyLatexExpression('y = 2×sin(π·x) ÷ 3');
+    expect(c2dB.valid).toBe(true);
+    expect(c2dB.plotKind).toBe('curve_2d');
+    const k2dB = compileMultivarKernel(c2dB.stabilizedExpr, ['x']);
+    expect(k2dB.eval1(0.5, {})).toBeCloseTo(2 / 3, 6);
+
+    const c2dC = classifyLatexExpression('y = e⁻ˣ + ∛(x² + 1)');
+    expect(c2dC.valid).toBe(true);
+    expect(c2dC.plotKind).toBe('curve_2d');
+    const k2dC = compileMultivarKernel(c2dC.stabilizedExpr, ['x']);
+    expect(k2dC.eval1(0, {})).toBeCloseTo(2, 6);
+
+    // 4. Formal Greek Unicode parameter f(θ) = sin(θ)
+    const greekParam = classifyLatexExpression('f(θ) = sin(θ)');
+    expect(greekParam.valid).toBe(true);
+    expect(greekParam.plotKind).toBe('curve_2d');
+
+    // 5. KaTeX formatting converts √ and ² cleanly without errors
+    const katexLatex = formatExpressionForKatex('z = sin(√(x² + y²))');
+    expect(katexLatex).toContain('\\sqrt{x^{2} + y^{2}}');
+    expect(katexLatex).not.toContain('√');
+    expect(katexLatex).not.toContain('²');
+    const renderedHtml = katex.renderToString(katexLatex, {
+      throwOnError: true,
+      displayMode: false,
+    });
+    expect(renderedHtml).toContain('katex');
+
+    // 6. Malformed/unclosed Unicode radical terminates safely without hanging
+    const malformed = parseLatexToMathJson('z = sin(√(x²');
+    expect(malformed.valid).toBe(false);
+    expect(() => formatExpressionForKatex('z = sin(√(x²')).not.toThrow();
+  });
+
+  it('renders linear y = 2x and planar z = 2x accurately across 2D, 3D, store, and SSR UI without defects', () => {
+    // 1. Classification: y = 2x -> 2D curve, z = 2x -> explicit 3D plane, zero extra sliders
+    const clsY = classifyLatexExpression('y = 2x');
+    expect(clsY.valid).toBe(true);
+    expect(clsY.plotKind).toBe('curve_2d');
+    expect(clsY.independentVars).toEqual(['x']);
+    expect(clsY.symbols.filter((s) => s.role !== 'data_var')).toHaveLength(0);
+
+    const clsZ = classifyLatexExpression('z = 2x');
+    expect(clsZ.valid).toBe(true);
+    expect(clsZ.plotKind).toBe('explicit_3d');
+    expect(clsZ.independentVars).toEqual(['x', 'y']);
+    expect(clsZ.symbols.filter((s) => s.role !== 'data_var')).toHaveLength(0);
+
+    const init = createInitialGraphState('T-00');
+    const exprs = [
+      {
+        id: 'lin-y',
+        latex: 'y = 2x',
+        kind: 'plot' as const,
+        label: 'y',
+        color: '#f97316',
+        visible: true,
+        lineStyle: 'solid' as const,
+        lineWidth: 2.5,
+        showFirstDerivative: true,
+        showSecondDerivative: false,
+        fitLoss: false,
+      },
+      {
+        id: 'lin-z',
+        latex: 'z = 2x',
+        kind: 'plot' as const,
+        label: 'z',
+        color: '#3b82f6',
+        visible: true,
+        lineStyle: 'solid' as const,
+        lineWidth: 2.5,
+        showFirstDerivative: true,
+        showSecondDerivative: false,
+        fitLoss: false,
+      },
+    ];
+
+    // 2. Worker in 2D mode: y = 2x renders cleanly (y ≈ 2x, f'(x) = 2), z = 2x is safely non-2D
+    const res2D = executeComputeJob({
+      type: 'EVALUATE_FRAME',
+      seq: 1,
+      expressions: exprs,
+      paramValues: {},
+      paramBounds: {},
+      symbolOverrides: {},
+      subgradConvention: 'zero',
+      leftViewport: init.leftViewport,
+      rightViewport: init.rightViewport,
+      screenWidth: 640,
+      screenHeight: 480,
+      dataPoints: [],
+      lossKind: init.lossKind,
+      regularizationKind: init.regularizationKind,
+      regularizationRadius: init.regularizationRadius,
+      batchNormEnabled: false,
+      optimizerRace: init.optimizerRace,
+      hoveredDataPointId: null,
+      graphDimension: '2d',
+      viewMode: 'inference',
+      viewport3D: DEFAULT_VIEWPORT_3D,
+    });
+
+    const curveY = res2D.curves.find((c) => c.exprId === 'lin-y');
+    expect(curveY?.visible).toBe(true);
+    expect(curveY!.primaryPoints.length).toBeGreaterThan(20);
+    expect(curveY!.firstDerivFormulaLatex).toBe('2');
+    for (let i = 0; i < curveY!.primaryPoints.length; i += 2) {
+      const px = curveY!.primaryPoints[i];
+      const py = curveY!.primaryPoints[i + 1];
+      if (Number.isFinite(px) && Number.isFinite(py)) {
+        expect(py).toBeCloseTo(2 * px, 6);
+      }
+    }
+    const curveZin2D = res2D.curves.find((c) => c.exprId === 'lin-z');
+    expect(curveZin2D?.visible).toBe(false);
+    expect(curveZin2D?.primaryPoints.length).toBe(0);
+
+    // 3. Worker in 3D mode: y = 2x lifts to z=0 clipped to [-5, 5]; z = 2x meshes tilted plane with unit normal (-2/√5, 0, 1/√5)
+    const res3D = executeComputeJob({
+      type: 'EVALUATE_FRAME',
+      seq: 2,
+      expressions: exprs,
+      paramValues: {},
+      paramBounds: {},
+      symbolOverrides: {},
+      subgradConvention: 'zero',
+      leftViewport: init.leftViewport,
+      rightViewport: init.rightViewport,
+      screenWidth: 640,
+      screenHeight: 480,
+      dataPoints: [],
+      lossKind: init.lossKind,
+      regularizationKind: init.regularizationKind,
+      regularizationRadius: init.regularizationRadius,
+      batchNormEnabled: false,
+      optimizerRace: init.optimizerRace,
+      hoveredDataPointId: null,
+      graphDimension: '3d',
+      viewMode: 'inference',
+      viewport3D: DEFAULT_VIEWPORT_3D,
+    });
+
+    const pktY = res3D.math3DPackets?.find((p) => p.exprId === 'lin-y');
+    expect(pktY?.kind).toBe('curve');
+    if (pktY?.kind === 'curve') {
+      expect(pktY.positions.length).toBeGreaterThanOrEqual(6);
+      for (let i = 0; i < pktY.positions.length; i += 3) {
+        const vx = pktY.positions[i];
+        const vy = pktY.positions[i + 1];
+        const vz = pktY.positions[i + 2];
+        if (!Number.isFinite(vx)) continue;
+        expect(vy).toBeCloseTo(2 * vx, 5);
+        expect(vy).toBeGreaterThanOrEqual(-5.001);
+        expect(vy).toBeLessThanOrEqual(5.001);
+        expect(vz).toBe(0);
+      }
+    }
+
+    const pktZ = res3D.math3DPackets?.find((p) => p.exprId === 'lin-z');
+    expect(pktZ?.kind).toBe('surface');
+    if (pktZ?.kind === 'surface') {
+      expect(pktZ.positions.length).toBeGreaterThan(0);
+      expect(pktZ.indices.length).toBeGreaterThan(0);
+      expect(pktZ.partialDxLatex).toBe('2');
+      expect(pktZ.partialDyLatex).toBe('0');
+      const expectedNx = -2 / Math.sqrt(5);
+      const expectedNz = 1 / Math.sqrt(5);
+      for (let k = 0; k < pktZ.indices.length; k++) {
+        const vi = pktZ.indices[k];
+        const vx = pktZ.positions[vi * 3];
+        const vz = pktZ.positions[vi * 3 + 2];
+        expect(Number.isFinite(vz)).toBe(true);
+        expect(vz).toBeCloseTo(2 * vx, 4);
+        expect(pktZ.normals[vi * 3]).toBeCloseTo(expectedNx, 3);
+        expect(pktZ.normals[vi * 3 + 1]).toBeCloseTo(0, 3);
+        expect(pktZ.normals[vi * 3 + 2]).toBeCloseTo(expectedNz, 3);
+      }
+    }
+
+    // 4. Store & SSR render with both expressions
+    graphStore.getState().selectTemplate('T-00');
+    graphStore.getState().clearAllExpressions();
+    graphStore.getState().addExpression('y = 2x', 'y');
+    expect(graphStore.getState().graph.graphDimension).toBe('2d');
+
+    graphStore.getState().addExpression('z = 2x', 'z');
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
+    expect(graphStore.getState().graph.rightViewportMode).toBe('loss_surface');
+
+    const math3dRef = createRef<HTMLCanvasElement>();
+    const leftRef = createRef<HTMLCanvasElement>();
+    const rightGlRef = createRef<HTMLCanvasElement>();
+    const rightOverlayRef = createRef<HTMLCanvasElement>();
+
+    const dualHtml = renderToString(
+      h(DualViewportPanel, {
+        storeState: graphStore.getState(),
+        isDark: false,
+        leftCanvasRef: leftRef,
+        leftMath3DCanvasRef: math3dRef,
+        rightGlCanvasRef: rightGlRef,
+        rightOverlayCanvasRef: rightOverlayRef,
+      })
+    );
+    expect(dualHtml).toContain('data-testid="math3d-canvas"');
+
+    const sidebarHtml = renderToString(
+      h(ExpressionSidebar, { storeState: graphStore.getState(), visibleSection: 'all' })
+    );
+    expect(sidebarHtml).toContain('katex');
+    expect(sidebarHtml).toContain(enDict.math3d_badge_surface);
   });
 });

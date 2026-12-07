@@ -104,7 +104,7 @@ export function ToolbarSubheader({
           </button>
         )}
 
-        {/* View Mode Segmented Switcher (2D / 3D / Split) */}
+        {/* View Mode Segmented Switcher (Graph / Loss Surface / Split) */}
         <div class="inline-flex rounded-md border border-neutral-300 dark:border-neutral-700 overflow-hidden shrink-0">
           {(['inference', 'optimization', 'dual'] as const).map((m) => (
             <button
@@ -116,9 +116,7 @@ export function ToolbarSubheader({
                 m === 'inference'
                   ? t('view_inference')
                   : m === 'optimization'
-                    ? graph.rightViewportMode === 'math_3d'
-                      ? t('view_optimization_math3d')
-                      : t('view_optimization')
+                    ? t('view_optimization')
                     : t('view_dual')
               }
               class={`px-2.5 h-7 text-xs font-medium whitespace-nowrap transition-colors ${
@@ -138,9 +136,7 @@ export function ToolbarSubheader({
                 {m === 'inference'
                   ? t('view_inference')
                   : m === 'optimization'
-                    ? graph.rightViewportMode === 'math_3d'
-                      ? t('view_optimization_math3d')
-                      : t('view_optimization')
+                    ? t('view_optimization')
                     : t('view_dual')}
               </span>
             </button>

@@ -636,6 +636,8 @@ describe('Edge Cases, Quadrature, Undo/Redo, and Error Paths', () => {
     const blankGraph = graphStore.getState().graph;
     expect(blankGraph.activeTemplateId).toBe('T-00');
     expect(blankGraph.viewMode).toBe('inference');
+    expect(blankGraph.graphDimension).toBe('2d');
+    expect(blankGraph.rightViewportMode).toBe('loss_surface');
     expect(blankGraph.dataPoints.length).toBe(0);
     expect(Object.keys(blankGraph.sliders).sort()).toEqual(['a', 'b', 'c']);
 

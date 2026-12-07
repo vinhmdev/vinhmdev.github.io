@@ -94,7 +94,7 @@ export function createInteractiveLodController(
       }
 
       const isMath3DActive =
-        graph.rightViewportMode === 'math_3d' && graph.viewMode !== 'inference';
+        graph.graphDimension === '3d' && graph.viewMode !== 'optimization';
       const isDraggingSlider = sliderValueChanged && (sliderScrubbing || isRapidSliderDrag);
       const interactive = isMath3DActive && (anySliderPlaying || isDraggingSlider);
 
@@ -119,8 +119,8 @@ export function createInteractiveLodController(
           const stillPlaying = Object.values(latest.sliders).some((sl) => sl.playing);
           if (
             !stillPlaying &&
-            latest.rightViewportMode === 'math_3d' &&
-            latest.viewMode !== 'inference'
+            latest.graphDimension === '3d' &&
+            latest.viewMode !== 'optimization'
           ) {
             lastDispatchedInteractive = false;
             dispatch(latest, false);

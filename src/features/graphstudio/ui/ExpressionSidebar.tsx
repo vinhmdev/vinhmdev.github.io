@@ -123,7 +123,7 @@ export function ExpressionSidebar({
   visibleSection = 'all',
 }: SidebarProps): JSX.Element {
   const { graph, curves, math3DPackets } = storeState;
-  const prefer3D = graph.rightViewportMode === 'math_3d' && graph.viewMode !== 'inference';
+  const prefer3D = graph.graphDimension === '3d';
   const sliderList = Object.values(graph.sliders);
   const [openRoleMenuKey, setOpenRoleMenuKey] = useState<string | null>(null);
   const [openStyleMenuExprId, setOpenStyleMenuExprId] = useState<string | null>(null);

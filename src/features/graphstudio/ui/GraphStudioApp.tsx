@@ -111,9 +111,9 @@ export default function GraphStudioApp(): JSX.Element {
   const lodControllerRef = useRef<InteractiveLodController | null>(null);
   const prevNonSliderDepsRef = useRef<readonly unknown[] | null>(null);
   const leftCanvasRef = useRef<HTMLCanvasElement>(null);
+  const leftMath3DCanvasRef = useRef<HTMLCanvasElement>(null);
   const rightGlCanvasRef = useRef<HTMLCanvasElement>(null);
   const rightOverlayCanvasRef = useRef<HTMLCanvasElement>(null);
-  const rightMath3DCanvasRef = useRef<HTMLCanvasElement>(null);
   const sidebarContainerRef = useRef<HTMLDivElement | null>(null);
   const asideScrollRef = useRef<HTMLElement | null>(null);
   const sidebarResizeRef = useRef<{
@@ -164,9 +164,13 @@ export default function GraphStudioApp(): JSX.Element {
 
       const key = e.key.toLowerCase();
       const st = graphStore.getState();
+      const is2DWhiteboardActive =
+        st.whiteboardTool !== 'cursor' &&
+        st.graph.graphDimension === '2d' &&
+        st.graph.viewMode !== 'optimization';
 
       if (key === 'z' && !e.shiftKey) {
-        if (st.whiteboardTool !== 'cursor' && st.whiteboardUndoStack.length > 0) {
+        if (is2DWhiteboardActive && st.whiteboardUndoStack.length > 0) {
           e.preventDefault();
           st.undoWhiteboard();
         } else if (st.undoStack.length > 0) {
@@ -177,7 +181,7 @@ export default function GraphStudioApp(): JSX.Element {
       }
 
       if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.metaKey)) {
-        if (st.whiteboardTool !== 'cursor' && st.whiteboardRedoStack.length > 0) {
+        if (is2DWhiteboardActive && st.whiteboardRedoStack.length > 0) {
           e.preventDefault();
           st.redoWhiteboard();
         } else if (st.redoStack.length > 0) {
@@ -256,10 +260,14 @@ export default function GraphStudioApp(): JSX.Element {
               ? Math.min(Math.max(window.devicePixelRatio || 1, 2), 3)
               : 2;
           const screenWidth = Math.round(
-            (leftCanvasRef.current?.clientWidth || 720) * Math.min(dpr, 2)
+            (leftCanvasRef.current?.clientWidth ||
+              leftMath3DCanvasRef.current?.clientWidth ||
+              720) * Math.min(dpr, 2)
           );
           const screenHeight = Math.round(
-            (leftCanvasRef.current?.clientHeight || 520) * Math.min(dpr, 2)
+            (leftCanvasRef.current?.clientHeight ||
+              leftMath3DCanvasRef.current?.clientHeight ||
+              520) * Math.min(dpr, 2)
           );
 
           const req: ComputeJobRequest = {
@@ -284,6 +292,7 @@ export default function GraphStudioApp(): JSX.Element {
             surfaceParamW1: g.surfaceParamW1,
             surfaceParamW2: g.surfaceParamW2,
             functionLibrary: g.functionLibrary,
+            graphDimension: g.graphDimension,
             rightViewportMode: g.rightViewportMode,
             viewMode: g.viewMode,
             viewport3D: g.viewport3D,
@@ -317,6 +326,7 @@ export default function GraphStudioApp(): JSX.Element {
       g.surfaceParamW1,
       g.surfaceParamW2,
       g.functionLibrary,
+      g.graphDimension,
       g.rightViewportMode,
       g.viewMode,
       g.viewport3D,
@@ -349,6 +359,7 @@ export default function GraphStudioApp(): JSX.Element {
     gCompute.surfaceParamW1,
     gCompute.surfaceParamW2,
     gCompute.functionLibrary,
+    gCompute.graphDimension,
     gCompute.rightViewportMode,
     gCompute.viewMode,
     gCompute.viewport3D,
@@ -563,9 +574,9 @@ export default function GraphStudioApp(): JSX.Element {
         onExportPng={() =>
           exportDualViewportPng({
             leftCanvas: leftCanvasRef.current,
+            leftMath3DCanvas: leftMath3DCanvasRef.current,
             rightGlCanvas: rightGlCanvasRef.current,
             rightOverlayCanvas: rightOverlayCanvasRef.current,
-            rightMath3DCanvas: rightMath3DCanvasRef.current,
             title: storeState.graph.title,
             primaryLatex:
               getPlottableExpressions(storeState.graph.expressions)[0]?.latex ?? 'f(x)',
@@ -740,9 +751,9 @@ export default function GraphStudioApp(): JSX.Element {
           storeState={storeState}
           isDark={isDark}
           leftCanvasRef={leftCanvasRef}
+          leftMath3DCanvasRef={leftMath3DCanvasRef}
           rightGlCanvasRef={rightGlCanvasRef}
           rightOverlayCanvasRef={rightOverlayCanvasRef}
-          rightMath3DCanvasRef={rightMath3DCanvasRef}
         />
       </div>
 

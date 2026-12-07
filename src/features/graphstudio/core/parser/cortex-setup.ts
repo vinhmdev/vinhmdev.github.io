@@ -15,6 +15,10 @@ import {
   isBigOperatorHead,
   rewriteBigOperators,
 } from './big-operators';
+import {
+  parseViaComputeEngine,
+  shouldPreferCortexParser,
+} from './cortex-latex-adapter';
 import type {
   FunctionSignature,
   LibraryFunctionEntry,
@@ -62,6 +66,7 @@ export const ML_FUNCTION_HEADS: Record<string, string> = {
   log2: 'Log2',
   sqrt: 'Sqrt',
   cbrt: 'Cbrt',
+  nthroot: 'NthRoot',
   abs: 'Abs',
   sign: 'Sign',
   sgn: 'Sign',
@@ -392,6 +397,105 @@ function findTopLevelAssignmentEquals(s: string): number {
   return -1;
 }
 
+const UNICODE_SUPERSCRIPT_MAP: Record<string, string> = {
+  '⁰': '0',
+  '¹': '1',
+  '²': '2',
+  '³': '3',
+  '⁴': '4',
+  '⁵': '5',
+  '⁶': '6',
+  '⁷': '7',
+  '⁸': '8',
+  '⁹': '9',
+  '⁻': '-',
+  '⁺': '+',
+  'ⁿ': 'n',
+  'ˣ': 'x',
+  'ʸ': 'y',
+  'ⁱ': 'i',
+};
+
+const UNICODE_GREEK_TO_NAME: Record<string, string> = {
+  π: 'Pi',
+  θ: 'theta',
+  φ: 'phi',
+  ϕ: 'phi',
+  ψ: 'psi',
+  ω: 'omega',
+  α: 'alpha',
+  β: 'beta',
+  γ: 'gamma',
+  δ: 'delta',
+  ε: 'epsilon',
+  ϵ: 'epsilon',
+  λ: 'lambda',
+  μ: 'mu',
+  σ: 'sigma',
+  τ: 'tau',
+  η: 'eta',
+  ρ: 'rho',
+  κ: 'kappa',
+  ν: 'nu',
+  ξ: 'xi',
+  ζ: 'zeta',
+  χ: 'chi',
+  Δ: 'Delta',
+  Ω: 'Omega',
+  Φ: 'Phi',
+  Ψ: 'Psi',
+  Θ: 'Theta',
+  Λ: 'Lambda',
+  Γ: 'Gamma',
+};
+
+const UNICODE_GREEK_TO_LATEX: Record<string, string> = {
+  π: '\\pi',
+  θ: '\\theta',
+  φ: '\\phi',
+  ϕ: '\\phi',
+  ψ: '\\psi',
+  ω: '\\omega',
+  α: '\\alpha',
+  β: '\\beta',
+  γ: '\\gamma',
+  δ: '\\delta',
+  ε: '\\epsilon',
+  ϵ: '\\epsilon',
+  λ: '\\lambda',
+  μ: '\\mu',
+  σ: '\\sigma',
+  τ: '\\tau',
+  η: '\\eta',
+  ρ: '\\rho',
+  κ: '\\kappa',
+  ν: '\\nu',
+  ξ: '\\xi',
+  ζ: '\\zeta',
+  χ: '\\chi',
+  Δ: '\\Delta',
+  Ω: '\\Omega',
+  Φ: '\\Phi',
+  Ψ: '\\Psi',
+  Θ: '\\Theta',
+  Λ: '\\Lambda',
+  Γ: '\\Gamma',
+};
+
+const UNICODE_GREEK_REGEX = /[πθφϕψωαβγδεϵλμστηρκνξζχΔΩΦΨΘΛΓ]/g;
+
+function mapUnicodeSuperscripts(raw: string, mapT = false): string {
+  let out = '';
+  for (const ch of raw) {
+    if (mapT && ch === 'ᵀ') {
+      out += 'T';
+    } else {
+      out += UNICODE_SUPERSCRIPT_MAP[ch] ?? ch;
+    }
+  }
+  return out;
+}
+
 /**
  * Normalizes a single formal parameter token (e.g. `\theta` -> `theta`, `d_{k}` -> `d_k`).
  */
@@ -399,6 +503,7 @@ function normalizeSingleSymbolName(rawSym: string): string {
   let s = rawSym.trim();
   s = s.replace(/\\(?:text|operatorname|mathrm)\s*\{\s*([a-zA-Z0-9_\s-]+)\s*\}/g, '$1');
   s = s.replace(/_\{([a-zA-Z0-9_]+)\}/g, '_$1');
+  s = s.replace(UNICODE_GREEK_REGEX, (ch) => UNICODE_GREEK_TO_NAME[ch] ?? ch);
   s = s.replace(/^\\(sigma|theta|mu|eta|alpha|beta|lambda|gamma|delta|epsilon|varepsilon|tau|pi|phi|psi|omega|rho|kappa|nu|xi|zeta|chi|Theta|Phi|Psi|Omega|Delta|Lambda|Gamma)$/, (_, g: string) =>
     g === 'varepsilon' ? 'epsilon' : g === 'pi' ? 'Pi' : g
   );
@@ -628,6 +733,21 @@ export function normalizeLatexToAscii(raw: string): string {
     s = s.replace(new RegExp(`\\\\${cmd}\\s*\\{([^{}]+)\\}`, 'g'), '$1');
   }
 
+  // Normalize Unicode operators, transpose, superscripts, and Greek letters
+  s = s
+    .replace(/[−–]/g, '-')
+    .replace(/[·×∙⋅]/g, '*')
+    .replace(/÷/g, '/')
+    .replace(/ᵀ/g, '^T');
+  s = s.replace(
+    /\^?\s*([⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺ⁿˣʸⁱ]+)/g,
+    (_m, run: string) => `^(${mapUnicodeSuperscripts(run)})`
+  );
+  s = s.replace(
+    UNICODE_GREEK_REGEX,
+    (ch) => ` ${UNICODE_GREEK_TO_NAME[ch] ?? ch} `
+  );
+
   // Normalize transpose superscripts: K^T, K^\top, K^{\top}, K^{T} -> K (scalar/1D dot-product projection)
   s = s
     .replace(/\^\s*\{\s*(?:\\top|\\intercal|T)\s*\}/g, '')
@@ -640,12 +760,14 @@ export function normalizeLatexToAscii(raw: string): string {
     .replace(/\bGELU\s*''/gi, ' geluderiv2')
     .replace(/\bGELU\s*'/gi, ' geluderiv1');
 
-  // Recursively expand \frac{A}{B} -> ((A)/(B)) and \sqrt{A} -> sqrt(A)
+  // Recursively expand \frac{A}{B} -> ((A)/(B)), \sqrt{A} -> sqrt(A), and Unicode radicals (√, ∛)
   let prev = '';
   while (prev !== s) {
     prev = s;
     s = replaceFrac(s);
     s = replaceCmd1(s, '\\sqrt', 'sqrt');
+    s = replaceUnicodeRadical(s, '√', 'ascii', 'sqrt', '\\sqrt');
+    s = replaceUnicodeRadical(s, '∛', 'ascii', 'cbrt', '\\sqrt[3]');
   }
 
   // \sum_{j=a}^{b} body / \prod_{j=a}^{b} body -> Sum((body), j, a, b) / Product(...)
@@ -766,6 +888,63 @@ function findBalancedBrace(str: string, openIdx: number): number {
     }
   }
   return -1;
+}
+
+function findBalancedParen(str: string, openIdx: number): number {
+  let depth = 0;
+  for (let i = openIdx; i < str.length; i++) {
+    if (str[i] === '(') depth++;
+    else if (str[i] === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function replaceUnicodeRadical(
+  str: string,
+  sym: string,
+  mode: 'ascii' | 'katex',
+  fnName: string,
+  katexCmd: string
+): string {
+  const idx = str.indexOf(sym);
+  if (idx === -1) return str;
+
+  let p = idx + sym.length;
+  while (p < str.length && /\s/.test(str[p])) p++;
+
+  const formatWrapped = (inner: string, endIdx: number): string => {
+    const replacement =
+      mode === 'ascii' ? ` ${fnName}(${inner}) ` : `${katexCmd}{${inner}}`;
+    return `${str.slice(0, idx)}${replacement}${str.slice(endIdx)}`;
+  };
+
+  if (str[p] === '(') {
+    const end = findBalancedParen(str, p);
+    if (end !== -1) {
+      return formatWrapped(str.slice(p + 1, end), end + 1);
+    }
+  } else if (str[p] === '{') {
+    const end = findBalancedBrace(str, p);
+    if (end !== -1) {
+      return formatWrapped(str.slice(p + 1, end), end + 1);
+    }
+  } else {
+    const atomMatch =
+      /^(?:[0-9]+(?:\.[0-9]+)?|\\?[a-zA-Z][a-zA-Z0-9_]*)(?:\^(?:\([^()]*\)|\{[^{}]*\}|[a-zA-Z0-9]+))?/.exec(
+        str.slice(p)
+      );
+    if (atomMatch) {
+      const atom = atomMatch[0];
+      return formatWrapped(atom, p + atom.length);
+    }
+  }
+
+  // Fallback for malformed/unclosed input so callers iterating until fixed-point always terminate
+  const fallback = mode === 'ascii' ? ` ${fnName} ` : `${katexCmd}{}`;
+  return `${str.slice(0, idx)}${fallback}${str.slice(idx + sym.length)}`;
 }
 
 function replaceFrac(str: string): string {
@@ -1236,19 +1415,161 @@ export function parseLatexToMathJson(
     return { valid: false, expr: 0, errorMessage: 'Empty expression' };
   }
 
-  try {
-    const preserved = extractPreservedSymbols(trimmed);
-    const signature = extractFunctionSignature(trimmed) ?? undefined;
-    const allowedSet = new Set<string>(options?.extraAllowedSymbols ?? []);
-    for (const tok of preserved.tokenSet) {
-      allowedSet.add(tok);
+  const preserved = extractPreservedSymbols(trimmed);
+  const signature = extractFunctionSignature(trimmed) ?? undefined;
+  const allowedSet = new Set<string>(options?.extraAllowedSymbols ?? []);
+  for (const tok of preserved.tokenSet) {
+    allowedSet.add(tok);
+  }
+  if (signature) {
+    for (const p of signature.formalParams) {
+      allowedSet.add(p);
     }
-    if (signature) {
-      for (const p of signature.formalParams) {
-        allowedSet.add(p);
-      }
+  }
+
+  const calledFunctionsSet = new Set<string>();
+  const boundParamConfigs: Record<string, BoundParamConfigInfo> = {};
+  const isVectorAssignment = isVectorLhsAssignment(trimmed);
+
+  const buildSuccessResult = (ast: MathJsonExpr): ParseResult => ({
+    valid: true,
+    expr: ast,
+    signature,
+    tokenToLatexMap: preserved.tokenToLatex,
+    calledFunctions:
+      calledFunctionsSet.size > 0 ? Array.from(calledFunctionsSet) : undefined,
+    boundParamConfigs:
+      Object.keys(boundParamConfigs).length > 0 ? boundParamConfigs : undefined,
+    ...(isVectorAssignment ? { isVectorAssignment: true } : {}),
+  });
+
+  const resolveFunctionCall = (
+    name: string,
+    args: MathJsonExpr[]
+  ): MathJsonExpr => {
+    // 0. Finite big operators are unrolled into plain Add / Multiply trees.
+    if (isBigOperatorHead(name)) {
+      return expandBigOperatorCall(name, args);
     }
 
+    // 1. User-defined or Library function takes highest precedence (pure mathematical beta-reduction)
+    const userDef = resolveUserFunction(name, options?.userFunctions);
+    if (userDef && userDef.signature.name.toLowerCase() !== signature?.name.toLowerCase()) {
+      calledFunctionsSet.add(userDef.signature.name);
+      const putBoundParamCfg = (
+        symName: string,
+        incoming: BoundParamConfigInfo
+      ): void => {
+        const rank = (m?: string): number =>
+          m === 'positive' ? 2 : m === 'non_negative' ? 1 : 0;
+        const prev = boundParamConfigs[symName];
+        if (!prev) {
+          boundParamConfigs[symName] = incoming;
+          return;
+        }
+        const prevRank = rank(prev.config.domainMode);
+        const incRank = rank(incoming.config.domainMode);
+        if (incRank > prevRank) {
+          boundParamConfigs[symName] = {
+            ...incoming,
+            config: {
+              ...prev.config,
+              ...incoming.config,
+              min:
+                prev.config.min !== undefined && incoming.config.min !== undefined
+                  ? Math.max(prev.config.min, incoming.config.min)
+                  : (incoming.config.min ?? prev.config.min),
+            },
+          };
+        } else if (incRank === prevRank && incRank > 0) {
+          boundParamConfigs[symName] = {
+            ...prev,
+            config: {
+              ...prev.config,
+              min:
+                prev.config.min !== undefined && incoming.config.min !== undefined
+                  ? Math.max(prev.config.min, incoming.config.min)
+                  : (prev.config.min ?? incoming.config.min),
+            },
+          };
+        }
+      };
+      const formal = userDef.signature.formalParams;
+      if (formal.length > 0) {
+        const bindings: Record<string, MathJsonExpr> = {};
+        for (let idx = 0; idx < formal.length; idx++) {
+          const paramName = formal[idx];
+          const actualExpr =
+            args[idx] ?? userDef.defaultArgs?.[paramName] ?? paramName;
+          bindings[paramName] = actualExpr;
+          const paramCfg = userDef.paramConfigs?.[paramName];
+          if (paramCfg && typeof actualExpr === 'string' && idx > 0) {
+            putBoundParamCfg(actualExpr, {
+              config: paramCfg,
+              sourceFn: userDef.signature.name,
+              formalParam: paramName,
+            });
+          }
+        }
+        if (userDef.paramConfigs) {
+          for (const [cfgKey, paramCfg] of Object.entries(userDef.paramConfigs)) {
+            if (!(cfgKey in bindings)) {
+              putBoundParamCfg(cfgKey, {
+                config: paramCfg,
+                sourceFn: userDef.signature.name,
+                formalParam: cfgKey,
+              });
+            }
+          }
+        }
+        return substituteAstParams(userDef.bodyExpr, bindings);
+      }
+      return userDef.bodyExpr;
+    }
+
+    const pluginFn = getRegisteredMathFunction(name);
+    const head =
+      ML_FUNCTION_HEADS[name.toLowerCase()] ??
+      ML_FUNCTION_HEADS[name] ??
+      pluginFn?.name ??
+      name;
+    return [head, ...args];
+  };
+
+  const eqIdx = signature ? findTopLevelAssignmentEquals(trimmed) : -1;
+  const rhsLatex = eqIdx > 0 ? trimmed.slice(eqIdx + 1).trim() : trimmed;
+  let cortexTried = false;
+  const tryCortexParse = (): MathJsonExpr | null => {
+    if (cortexTried) return null;
+    cortexTried = true;
+    const snapCalled = Array.from(calledFunctionsSet);
+    const snapBound = { ...boundParamConfigs };
+    const ast = parseViaComputeEngine(getComputeEngine(), rhsLatex, {
+      isValidSymbol: isValidSymbolToken,
+      isKnownFunction: (fnName) => isKnownFunctionName(fnName, options?.userFunctions),
+      isUserFunction: (fnName) =>
+        resolveUserFunction(fnName, options?.userFunctions) !== undefined,
+      resolveFunctionCall,
+      extraAllowed: allowedSet,
+    });
+    if (ast === null) {
+      // Restore side-effect sets if Cortex adaptation aborted mid-way
+      calledFunctionsSet.clear();
+      for (const fn of snapCalled) calledFunctionsSet.add(fn);
+      for (const k of Object.keys(boundParamConfigs)) delete boundParamConfigs[k];
+      Object.assign(boundParamConfigs, snapBound);
+    }
+    return ast;
+  };
+
+  if (shouldPreferCortexParser(rhsLatex)) {
+    const cortexAst = tryCortexParse();
+    if (cortexAst !== null) {
+      return buildSuccessResult(cortexAst);
+    }
+  }
+
+  try {
     const normalized = normalizeLatexToAscii(trimmed);
     const tokens = tokenize(normalized, options?.userFunctions, allowedSet);
     if (tokens.length === 0) {
@@ -1256,8 +1577,6 @@ export function parseLatexToMathJson(
     }
 
     let pos = 0;
-    const calledFunctionsSet = new Set<string>();
-    const boundParamConfigs: Record<string, BoundParamConfigInfo> = {};
     const peek = (): Token | undefined => tokens[pos];
     const consume = (): Token => tokens[pos++];
 
@@ -1463,94 +1782,7 @@ export function parseLatexToMathJson(
             throw new Error(`Missing closing ')' for function '${name}'`);
           }
           consume(); // ')'
-
-          // 0. Finite big operators are unrolled into plain Add / Multiply trees.
-          if (isBigOperatorHead(name)) {
-            return expandBigOperatorCall(name, args);
-          }
-
-          // 1. User-defined or Library function takes highest precedence (pure mathematical beta-reduction)
-          const userDef = resolveUserFunction(name, options?.userFunctions);
-          if (userDef && userDef.signature.name.toLowerCase() !== signature?.name.toLowerCase()) {
-            calledFunctionsSet.add(userDef.signature.name);
-            const putBoundParamCfg = (
-              symName: string,
-              incoming: BoundParamConfigInfo
-            ): void => {
-              const rank = (m?: string): number =>
-                m === 'positive' ? 2 : m === 'non_negative' ? 1 : 0;
-              const prev = boundParamConfigs[symName];
-              if (!prev) {
-                boundParamConfigs[symName] = incoming;
-                return;
-              }
-              const prevRank = rank(prev.config.domainMode);
-              const incRank = rank(incoming.config.domainMode);
-              if (incRank > prevRank) {
-                boundParamConfigs[symName] = {
-                  ...incoming,
-                  config: {
-                    ...prev.config,
-                    ...incoming.config,
-                    min:
-                      prev.config.min !== undefined && incoming.config.min !== undefined
-                        ? Math.max(prev.config.min, incoming.config.min)
-                        : (incoming.config.min ?? prev.config.min),
-                  },
-                };
-              } else if (incRank === prevRank && incRank > 0) {
-                boundParamConfigs[symName] = {
-                  ...prev,
-                  config: {
-                    ...prev.config,
-                    min:
-                      prev.config.min !== undefined && incoming.config.min !== undefined
-                        ? Math.max(prev.config.min, incoming.config.min)
-                        : (prev.config.min ?? incoming.config.min),
-                  },
-                };
-              }
-            };
-            const formal = userDef.signature.formalParams;
-            if (formal.length > 0) {
-              const bindings: Record<string, MathJsonExpr> = {};
-              for (let idx = 0; idx < formal.length; idx++) {
-                const paramName = formal[idx];
-                const actualExpr =
-                  args[idx] ?? userDef.defaultArgs?.[paramName] ?? paramName;
-                bindings[paramName] = actualExpr;
-                const paramCfg = userDef.paramConfigs?.[paramName];
-                if (paramCfg && typeof actualExpr === 'string' && idx > 0) {
-                  putBoundParamCfg(actualExpr, {
-                    config: paramCfg,
-                    sourceFn: userDef.signature.name,
-                    formalParam: paramName,
-                  });
-                }
-              }
-              if (userDef.paramConfigs) {
-                for (const [cfgKey, paramCfg] of Object.entries(userDef.paramConfigs)) {
-                  if (!(cfgKey in bindings)) {
-                    putBoundParamCfg(cfgKey, {
-                      config: paramCfg,
-                      sourceFn: userDef.signature.name,
-                      formalParam: cfgKey,
-                    });
-                  }
-                }
-              }
-              return substituteAstParams(userDef.bodyExpr, bindings);
-            }
-            return userDef.bodyExpr;
-          }
-
-          const pluginFn = getRegisteredMathFunction(name);
-          const head =
-            ML_FUNCTION_HEADS[name.toLowerCase()] ??
-            ML_FUNCTION_HEADS[name] ??
-            pluginFn?.name ??
-            name;
-          return [head, ...args];
+          return resolveFunctionCall(name, args);
         }
         if (name === 'e') return 'ExponentialE';
         if (name === 'pi') return 'Pi';
@@ -1570,23 +1802,21 @@ export function parseLatexToMathJson(
 
     // Touch ComputeEngine singleton to ensure Cortex dictionary compatibility
     getComputeEngine();
-    const isVectorAssignment = isVectorLhsAssignment(trimmed);
-    return {
-      valid: true,
-      expr: ast,
-      signature,
-      tokenToLatexMap: preserved.tokenToLatex,
-      calledFunctions:
-        calledFunctionsSet.size > 0 ? Array.from(calledFunctionsSet) : undefined,
-      boundParamConfigs:
-        Object.keys(boundParamConfigs).length > 0 ? boundParamConfigs : undefined,
-      ...(isVectorAssignment ? { isVectorAssignment: true } : {}),
-    };
+    return buildSuccessResult(ast);
   } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Syntax error';
+    const hasLatexOrFactorial =
+      rhsLatex.includes('\\') || /(?<![!=<>])!(?!=)/.test(rhsLatex);
+    if (hasLatexOrFactorial && !msg.startsWith('Unknown function ')) {
+      const cortexFallback = tryCortexParse();
+      if (cortexFallback !== null) {
+        return buildSuccessResult(cortexFallback);
+      }
+    }
     return {
       valid: false,
       expr: 0,
-      errorMessage: err instanceof Error ? err.message : 'Syntax error',
+      errorMessage: msg,
     };
   }
 }
@@ -1621,6 +1851,30 @@ export function resolveDerivSymbol(
 export function formatExpressionForKatex(rawLatex: string): string {
   let s = rawLatex.trim();
   if (!s) return '';
+
+  // Convert Unicode superscripts (including ᵀ -> T) into LaTeX braces
+  s = s.replace(
+    /\^?\s*([⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺ⁿˣʸⁱᵀ]+)/g,
+    (_m, run: string) => `^{${mapUnicodeSuperscripts(run, true)}}`
+  );
+
+  // Convert Unicode radicals (√, ∛) into \sqrt{...} / \sqrt[3]{...}
+  let prev = '';
+  while (prev !== s) {
+    prev = s;
+    s = replaceUnicodeRadical(s, '√', 'katex', 'sqrt', '\\sqrt');
+    s = replaceUnicodeRadical(s, '∛', 'katex', 'cbrt', '\\sqrt[3]');
+  }
+
+  // Convert Unicode math operators and Greek letters into KaTeX equivalents
+  s = s
+    .replace(/[−–]/g, '-')
+    .replace(/[·×∙⋅]/g, ' \\cdot ')
+    .replace(/÷/g, ' \\div ')
+    .replace(/≤/g, ' \\le ')
+    .replace(/≥/g, ' \\ge ')
+    .replace(/≠/g, ' \\ne ')
+    .replace(UNICODE_GREEK_REGEX, (ch) => `${UNICODE_GREEK_TO_LATEX[ch] ?? ch} `);
 
   // Escape unescaped piecewise/conditional `{ ... }` blocks (containing <, >, \le, \ge, <=, >=, :, or !=)
   s = s.replace(/(?<![\\^_a-zA-Z])\{([^{}]*(?:<=|>=|!=|<|>|:|\\le|\\ge|\\leq|\\geq|\\ne|\\neq)[^{}]*)\}/g, '\\left\\{$1\\right\\}');

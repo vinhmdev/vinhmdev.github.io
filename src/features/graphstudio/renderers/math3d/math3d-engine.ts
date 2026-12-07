@@ -1,7 +1,7 @@
 /**
  * Lazy-Loaded Three.js Math 3D Engine.
  *
- * Dynamically imported ONLY when the user activates 3D mode (`rightViewportMode === 'math_3d'`),
+ * Dynamically imported ONLY when the user activates 3D mode (`graphDimension === '3d'`),
  * keeping Three.js completely out of the initial 2D bundle and SSR render path.
  *
  * Supports:

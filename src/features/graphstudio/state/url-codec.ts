@@ -23,6 +23,7 @@ import type {
   CurveLineStyle,
   DataPoint2D,
   ExpressionItem,
+  GraphDimension,
   GraphStateV2,
   LossKind,
   Math3DCameraState,
@@ -134,6 +135,8 @@ interface CompactPayloadV2 {
     PlaybackSpeed?,
     (1 | -1)?,
   ];
+  /** Optional Graph pane dimension ('2d' | '3d'); omitted when '2d' */
+  gd?: GraphDimension;
   /** Optional 3D domain viewport bounds: [xMin, xMax, yMin, yMax, zMin, zMax] */
   v3?: [number, number, number, number, number, number];
   /** Optional 3D camera state: [px, py, pz, tx, ty, tz, isOrtho(0|1)] */
@@ -448,11 +451,56 @@ export function packStateToCompactV2(state: GraphStateV2): CompactPayloadV2 {
       ? state.functionLibrary
       : undefined,
     r: rTuple,
+    ...(state.graphDimension === '3d' ? { gd: '3d' as const } : {}),
     ...(v3 ? { v3 } : {}),
     ...(c3 ? { c3 } : {}),
     ...(f3 !== undefined ? { f3 } : {}),
     ...(hasE3 ? { e3: e3Map } : {}),
   };
+}
+
+const VALID_RIGHT_VIEWPORT_MODES: ReadonlySet<RightViewportMode> = new Set([
+  'loss_surface',
+  'softmax_simplex',
+  'roc_curve',
+  'svm_feature_3d',
+  'mlp_grid_warp',
+]);
+
+/**
+ * Backward-compatible migration of legacy URLs/JSON that stored Math 3D inside
+ * `rightViewportMode === 'math_3d'` into the separated `graphDimension` + `rightViewportMode` model.
+ */
+function resolveMigratedViewportModes(
+  rawViewMode: ViewMode,
+  rawRightViewportMode: string,
+  explicitGraphDimension: GraphDimension | undefined,
+  hasAny3DData: boolean
+): {
+  viewMode: ViewMode;
+  graphDimension: GraphDimension;
+  rightViewportMode: RightViewportMode;
+} {
+  const isLegacyMath3D = rawRightViewportMode === 'math_3d';
+  const rightViewportMode: RightViewportMode = VALID_RIGHT_VIEWPORT_MODES.has(
+    rawRightViewportMode as RightViewportMode
+  )
+    ? (rawRightViewportMode as RightViewportMode)
+    : 'loss_surface';
+
+  const graphDimension: GraphDimension =
+    explicitGraphDimension === '2d' || explicitGraphDimension === '3d'
+      ? explicitGraphDimension
+      : isLegacyMath3D && (rawViewMode !== 'inference' || hasAny3DData)
+        ? '3d'
+        : '2d';
+
+  const viewMode: ViewMode =
+    isLegacyMath3D && rawViewMode === 'optimization' && !explicitGraphDimension
+      ? 'inference'
+      : rawViewMode;
+
+  return { viewMode, graphDimension, rightViewportMode };
 }
 
 export function unpackCompactV2ToState(
@@ -639,14 +687,22 @@ export function unpackCompactV2ToState(
       : undefined;
 
   const f3 = compact.f3;
+  const hasAny3DData =
+    Boolean(viewport3D) || Boolean(camera3D) || typeof f3 === 'number' || Boolean(compact.e3);
+  const {
+    viewMode: resolvedViewMode,
+    graphDimension: resolvedGraphDimension,
+    rightViewportMode: resolvedRightViewportMode,
+  } = resolveMigratedViewportModes(viewMode, rightViewportMode, compact.gd, hasAny3DData);
 
   return {
     ...fallbackBase,
     v: 2,
     activeTemplateId,
     title,
-    viewMode,
-    rightViewportMode,
+    viewMode: resolvedViewMode,
+    graphDimension: resolvedGraphDimension,
+    rightViewportMode: resolvedRightViewportMode,
     subgradConvention,
     lossKind,
     regularizationKind,
@@ -663,16 +719,12 @@ export function unpackCompactV2ToState(
     symbolOverrides: compact.o ?? {},
     surfaceParamW1: compact.sp?.[0],
     surfaceParamW2: compact.sp?.[1],
-    ...(viewport3D ? { viewport3D } : {}),
-    ...(camera3D ? { camera3D } : {}),
-    ...(typeof f3 === 'number'
-      ? {
-          show3DAxes: (f3 & 1) !== 0,
-          show3DBox: (f3 & 2) !== 0,
-          show3DGrid: (f3 & 4) !== 0,
-          show3DProbe: (f3 & 8) !== 0,
-        }
-      : {}),
+    viewport3D,
+    camera3D,
+    show3DAxes: typeof f3 === 'number' ? (f3 & 1) !== 0 : undefined,
+    show3DBox: typeof f3 === 'number' ? (f3 & 2) !== 0 : undefined,
+    show3DGrid: typeof f3 === 'number' ? (f3 & 4) !== 0 : undefined,
+    show3DProbe: typeof f3 === 'number' ? (f3 & 8) !== 0 : undefined,
     functionLibrary:
       compact.fl ??
       fallbackBase.functionLibrary ??
@@ -718,13 +770,58 @@ export function migrateSchemaToV2(
   }
 
   if (obj.v === 2 && Array.isArray(obj.expressions)) {
-    return { ...fallbackBase, ...(obj as Partial<GraphStateV2>), v: 2 };
+    const partial = obj as Partial<GraphStateV2> & { rightViewportMode?: string };
+    const hasExpr3DProps = (partial.expressions ?? []).some(
+      (e) =>
+        e.surfaceOpacity !== undefined ||
+        e.surfaceShading !== undefined ||
+        e.showContours !== undefined ||
+        e.showWireframe !== undefined ||
+        e.paramRange !== undefined ||
+        e.paramRangeV !== undefined
+    );
+    const hasAny3DData =
+      Boolean(partial.viewport3D) ||
+      Boolean(partial.camera3D) ||
+      partial.show3DAxes !== undefined ||
+      partial.show3DBox !== undefined ||
+      partial.show3DGrid !== undefined ||
+      partial.show3DProbe !== undefined ||
+      hasExpr3DProps;
+    const migrated = resolveMigratedViewportModes(
+      partial.viewMode ?? fallbackBase.viewMode,
+      partial.rightViewportMode ?? fallbackBase.rightViewportMode,
+      partial.graphDimension,
+      hasAny3DData
+    );
+    return {
+      ...fallbackBase,
+      ...partial,
+      v: 2,
+      viewMode: migrated.viewMode,
+      graphDimension: migrated.graphDimension,
+      rightViewportMode: migrated.rightViewportMode,
+      viewport3D: partial.viewport3D,
+      camera3D: partial.camera3D,
+      show3DAxes: partial.show3DAxes,
+      show3DBox: partial.show3DBox,
+      show3DGrid: partial.show3DGrid,
+      show3DProbe: partial.show3DProbe,
+    };
   }
 
   // Migrate legacy v1 schema -> v2
   const migrated: GraphStateV2 = {
     ...fallbackBase,
     v: 2,
+    graphDimension: '2d',
+    rightViewportMode: 'loss_surface',
+    viewport3D: undefined,
+    camera3D: undefined,
+    show3DAxes: undefined,
+    show3DBox: undefined,
+    show3DGrid: undefined,
+    show3DProbe: undefined,
     title: typeof obj.title === 'string' ? obj.title : fallbackBase.title,
     expressions: Array.isArray(obj.expressions)
       ? (obj.expressions as ExpressionItem[])

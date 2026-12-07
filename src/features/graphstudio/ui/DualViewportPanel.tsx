@@ -1,9 +1,7 @@
 /**
  * Coordinated Dual-Space Viewport Panel [FR-3.4, FR-4.1, FR-4.3].
  *
- * Left Pane  : HiDPI 2D Data / Function Space (Interactive curves, POIs, Tangent Probe,
- *              Data Point Dragging, Data Brush, Residual Squares r_i^2, and
- *              Interactive Whiteboard Freehand Annotations).
+ * Left Pane  : Graph Space — 2D Canvas + Interactive Whiteboard OR 3D Math Viewport (`[2D | 3D]` toggle).
  * Right Pane : HiDPI 3D WebGL2 Loss Surface + Hardware fwidth() Contours + 2D Particle Overlay
  *              (or Specialized Phase 5 Canvas for Softmax Simplex, ROC-AUC, 3D RBF, MLP Folding).
  */
@@ -69,9 +67,9 @@ interface DualViewportProps {
   storeState: GraphStoreState;
   isDark: boolean;
   leftCanvasRef: RefObject<HTMLCanvasElement | null>;
+  leftMath3DCanvasRef?: RefObject<HTMLCanvasElement | null>;
   rightGlCanvasRef: RefObject<HTMLCanvasElement | null>;
   rightOverlayCanvasRef: RefObject<HTMLCanvasElement | null>;
-  rightMath3DCanvasRef?: RefObject<HTMLCanvasElement | null>;
 }
 
 const WHITEBOARD_COLORS = ['#f97316', '#3b82f6', '#10b981', '#ef4444', '#a855f7'];
@@ -86,12 +84,12 @@ export function DualViewportPanel({
   storeState,
   isDark,
   leftCanvasRef,
+  leftMath3DCanvasRef,
   rightGlCanvasRef,
   rightOverlayCanvasRef,
-  rightMath3DCanvasRef,
 }: DualViewportProps): JSX.Element {
   const internalMath3DCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const effectiveMath3DCanvasRef = rightMath3DCanvasRef ?? internalMath3DCanvasRef;
+  const effectiveMath3DCanvasRef = leftMath3DCanvasRef ?? internalMath3DCanvasRef;
   const {
     graph,
     curves,
@@ -125,17 +123,38 @@ export function DualViewportPanel({
   const [dpr, setDpr] = useState<number>(() => getHiDpiRatio());
   const [draftStroke, setDraftStroke] = useState<WhiteboardStroke | null>(null);
   const [leftToolsOpen, setLeftToolsOpen] = useState<boolean>(false);
+  const [left3DOptionsOpen, setLeft3DOptionsOpen] = useState<boolean>(false);
   const [rightToolsOpen, setRightToolsOpen] = useState<boolean>(false);
 
   useEffect(() => {
-    if ((!leftToolsOpen && !rightToolsOpen) || typeof window === 'undefined') return;
+    setLeftToolsOpen(false);
+    setLeft3DOptionsOpen(false);
+    // Clear any in-flight 2D canvas pointer/touch/draft state when toggling 2D <-> 3D
+    draggingPointIdRef.current = null;
+    isPanningLeftRef.current = false;
+    isBrushingLeftRef.current = false;
+    pendingTouchBrushLeftRef.current = null;
+    isDraggingProbeLeftRef.current = false;
+    isErasingWhiteboardRef.current = false;
+    eraseSnapshotRecordedRef.current = false;
+    draftStrokeRef.current = null;
+    setDraftStroke(null);
+    touchMapLeftRef.current.clear();
+    prevPinchDistLeftRef.current = null;
+  }, [graph.graphDimension]);
+
+  useEffect(() => {
+    if ((!leftToolsOpen && !left3DOptionsOpen && !rightToolsOpen) || typeof window === 'undefined') {
+      return;
+    }
     const closeMenus = (): void => {
       setLeftToolsOpen(false);
+      setLeft3DOptionsOpen(false);
       setRightToolsOpen(false);
     };
     window.addEventListener('click', closeMenus);
     return () => window.removeEventListener('click', closeMenus);
-  }, [leftToolsOpen, rightToolsOpen]);
+  }, [leftToolsOpen, left3DOptionsOpen, rightToolsOpen]);
 
   const glRendererRef = useRef<WebGL2SurfaceRenderer | null>(null);
   const glCanvasBoundRef = useRef<HTMLCanvasElement | null>(null);
@@ -213,7 +232,7 @@ export function DualViewportPanel({
             );
 
             const currentGraph = graphStore.getState().graph;
-            if (currentGraph.lock1to1 !== false) {
+            if (currentGraph.graphDimension === '2d' && currentGraph.lock1to1 !== false) {
               const curVp = currentGraph.leftViewport;
               const curYSpan = Math.max(curVp.yMax - curVp.yMin, 1e-9);
               const xMid = (curVp.xMin + curVp.xMax) * 0.5;
@@ -277,18 +296,32 @@ export function DualViewportPanel({
   // 1:1 invariant: any viewport replacement (template switch, shared-link load, undo/redo,
   // examples) that leaves scaleX !== scaleY while locked is re-squared around its center.
   useEffect(() => {
-    if (!showLeft || graph.lock1to1 === false || !prevLeftSizeRef.current) return;
+    if (
+      !showLeft ||
+      graph.graphDimension !== '2d' ||
+      graph.lock1to1 === false ||
+      !prevLeftSizeRef.current
+    ) {
+      return;
+    }
     const { width, height } = leftSize;
     if (width < 40 || height < 40) return;
     if (viewportAspectError(graph.leftViewport, width, height) > 0.005) {
       storeState.setLeftViewport(squareViewport(graph.leftViewport, width, height));
     }
-  }, [showLeft, graph.lock1to1, graph.leftViewport, leftSize.width, leftSize.height]);
+  }, [
+    showLeft,
+    graph.graphDimension,
+    graph.lock1to1,
+    graph.leftViewport,
+    leftSize.width,
+    leftSize.height,
+  ]);
 
-  // Initialize or re-bind WebGL2 renderer whenever rightGlCanvas mounts/unmounts (e.g. math_3d <-> loss_surface)
+  // Initialize or re-bind WebGL2 renderer whenever rightGlCanvas mounts/unmounts
   useEffect(() => {
     const glCanvas = rightGlCanvasRef.current;
-    if (showRight && graph.rightViewportMode !== 'math_3d' && glCanvas) {
+    if (showRight && glCanvas) {
       if (glCanvasBoundRef.current !== glCanvas) {
         glRendererRef.current = new WebGL2SurfaceRenderer(glCanvas, 128);
         glCanvasBoundRef.current = glCanvas;
@@ -297,12 +330,12 @@ export function DualViewportPanel({
       glRendererRef.current = null;
       glCanvasBoundRef.current = null;
     }
-  }, [showRight, graph.rightViewportMode]);
+  }, [showRight]);
 
   // Render Left 2D Canvas on every state/worker/resize/whiteboard update
   useEffect(() => {
     const canvas = leftCanvasRef.current;
-    if (!canvas || !showLeft) return;
+    if (!canvas || !showLeft || graph.graphDimension !== '2d') return;
 
     const physW = Math.max(1, Math.round(leftSize.width * dpr));
     const physH = Math.max(1, Math.round(leftSize.height * dpr));
@@ -337,6 +370,7 @@ export function DualViewportPanel({
     });
   }, [
     showLeft,
+    graph.graphDimension,
     leftSize.width,
     leftSize.height,
     dpr,
@@ -359,7 +393,6 @@ export function DualViewportPanel({
 
   // Render Right Viewport (WebGL2 3D Loss Surface + 2D Overlay OR Specialized Phase 5 Canvas)
   useEffect(() => {
-    if (graph.rightViewportMode === 'math_3d') return;
     const overlay = rightOverlayCanvasRef.current;
     if (!overlay || !showRight) return;
 
@@ -564,11 +597,369 @@ export function DualViewportPanel({
     { id: 'eraser', labelKey: 'wb_eraser', icon: <IconEraser /> },
   ];
 
+  // Consistent [ 2D | 3D ] toggle on the Left Graph pane top-left toolbar
+  const renderGraphDimensionToggle = (): JSX.Element => (
+    <div
+      data-testid="graph-dimension-toggle"
+      role="group"
+      aria-label={t('graph_dim_toggle_label')}
+      class="inline-flex rounded border border-neutral-300 dark:border-neutral-700 bg-white/90 dark:bg-neutral-900/90 overflow-hidden shadow-2xs shrink-0"
+    >
+      {(['2d', '3d'] as const).map((dim) => {
+        const active = graph.graphDimension === dim;
+        return (
+          <button
+            key={dim}
+            type="button"
+            onClick={() => storeState.setGraphDimension(dim)}
+            aria-pressed={active}
+            title={dim === '2d' ? t('graph_dim_2d_tooltip') : t('graph_dim_3d_tooltip')}
+            class={`px-2 py-0.5 font-mono font-bold transition-colors border-r last:border-r-0 border-neutral-200 dark:border-neutral-800 ${
+              active
+                ? 'bg-orange-500 text-white'
+                : 'text-neutral-600 dark:text-neutral-300 hover:bg-orange-500/15 hover:text-orange-600 dark:hover:text-orange-400'
+            }`}
+          >
+            {dim.toUpperCase()}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  // Left Graph 3D Options Popover Menu (Axes/Box/Grid & 3D Domain Box)
+  const renderGraph3DOptionsMenu = (): JSX.Element => {
+    const b3 = graph.viewport3D ?? DEFAULT_VIEWPORT_3D;
+    const updateBound = (key: keyof typeof b3, raw: string): void => {
+      const val = Number(raw);
+      if (!Number.isFinite(val)) return;
+      const next = { ...b3, [key]: val };
+      if (next.xMax <= next.xMin) next.xMax = next.xMin + 1;
+      if (next.yMax <= next.yMin) next.yMax = next.yMin + 1;
+      if (next.zMax <= next.zMin) next.zMax = next.zMin + 1;
+      storeState.setViewport3D(next);
+    };
+
+    return (
+      <div
+        onClick={(e) => e.stopPropagation()}
+        class="relative flex flex-col items-end pointer-events-auto shrink-0"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setLeft3DOptionsOpen((prev) => {
+              const next = !prev;
+              if (next) {
+                setLeftToolsOpen(false);
+                setRightToolsOpen(false);
+              }
+              return next;
+            });
+          }}
+          aria-expanded={left3DOptionsOpen}
+          aria-label={t('view3d_options_btn')}
+          class={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold shadow-2xs transition-colors shrink-0 ${
+            left3DOptionsOpen
+              ? 'bg-orange-500 text-white border-orange-500'
+              : 'bg-white/90 dark:bg-neutral-900/90 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-orange-500'
+          }`}
+          title={t('view3d_options_btn')}
+        >
+          <span aria-hidden="true">⚙️</span>
+          <span class="hidden xl:inline">{t('view3d_options_btn')}</span>
+          <span>{left3DOptionsOpen ? '▴' : '▾'}</span>
+        </button>
+
+        {left3DOptionsOpen && (
+          <div
+            class={`absolute right-0 top-full mt-1.5 z-30 w-64 max-w-[calc(100vw-1.5rem)] ${
+              graph.viewMode === 'dual'
+                ? 'max-h-[min(175px,31vh)]'
+                : 'max-h-[min(220px,45vh)]'
+            } sm:max-h-[min(320px,55vh)] overflow-y-auto overscroll-contain p-2.5 rounded-lg bg-white/95 dark:bg-neutral-900/95 border border-neutral-200 dark:border-neutral-700 shadow-xl flex flex-col gap-2 text-xs`}
+          >
+            <div class="flex flex-col gap-1">
+              <label class="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={graph.show3DAxes !== false}
+                  onChange={(e) =>
+                    storeState.setMath3DFlags({
+                      show3DAxes: (e.target as HTMLInputElement).checked,
+                    })
+                  }
+                />
+                <span>{t('math3d_show_axes')}</span>
+              </label>
+              <label class="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={graph.show3DBox !== false}
+                  onChange={(e) =>
+                    storeState.setMath3DFlags({
+                      show3DBox: (e.target as HTMLInputElement).checked,
+                    })
+                  }
+                />
+                <span>{t('math3d_show_box')}</span>
+              </label>
+              <label class="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={graph.show3DGrid !== false}
+                  onChange={(e) =>
+                    storeState.setMath3DFlags({
+                      show3DGrid: (e.target as HTMLInputElement).checked,
+                    })
+                  }
+                />
+                <span>{t('math3d_show_grid')}</span>
+              </label>
+            </div>
+
+            <div class="flex flex-col gap-1 pt-1 border-t border-neutral-200 dark:border-neutral-800">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                {t('math3d_domain_bounds')}
+              </span>
+              {(
+                [
+                  { axis: 'X', minKey: 'xMin', maxKey: 'xMax' },
+                  { axis: 'Y', minKey: 'yMin', maxKey: 'yMax' },
+                  { axis: 'Z', minKey: 'zMin', maxKey: 'zMax' },
+                ] as const
+              ).map((row) => (
+                <div
+                  key={row.axis}
+                  class="grid grid-cols-[18px_1fr_1fr] items-center gap-1 font-mono text-[11px]"
+                >
+                  <span class="font-bold text-neutral-500">{row.axis}</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={b3[row.minKey]}
+                    aria-label={`${row.axis} min`}
+                    onChange={(e) =>
+                      updateBound(row.minKey, (e.target as HTMLInputElement).value)
+                    }
+                    class="w-full h-6 px-1.5 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
+                  />
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={b3[row.maxKey]}
+                    aria-label={`${row.axis} max`}
+                    onChange={(e) =>
+                      updateBound(row.maxKey, (e.target as HTMLInputElement).value)
+                    }
+                    class="w-full h-6 px-1.5 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // Consolidated Right Optimization / ML Viewport Options Popover Menu
+  const renderRightOptionsMenu = (): JSX.Element => (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      class="relative flex flex-col items-end pointer-events-auto shrink-0"
+    >
+      <button
+        type="button"
+        onClick={() => {
+          setRightToolsOpen((prev) => {
+            const next = !prev;
+            if (next) {
+              setLeftToolsOpen(false);
+              setLeft3DOptionsOpen(false);
+            }
+            return next;
+          });
+        }}
+        aria-expanded={rightToolsOpen}
+        aria-label={t('loss_options_btn')}
+        class={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold shadow-2xs transition-colors shrink-0 ${
+          rightToolsOpen
+            ? 'bg-orange-500 text-white border-orange-500'
+            : 'bg-white/90 dark:bg-neutral-900/90 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-orange-500'
+        }`}
+        title={t('loss_options_btn')}
+      >
+        <span aria-hidden="true">⚙️</span>
+        <span class="hidden xl:inline">{t('loss_options_btn')}</span>
+        <span>{rightToolsOpen ? '▴' : '▾'}</span>
+      </button>
+
+      {rightToolsOpen && (
+        <div
+          class={`absolute right-0 top-full mt-1.5 z-30 w-64 max-w-[calc(100vw-1.5rem)] ${
+            graph.viewMode === 'dual'
+              ? 'max-h-[min(175px,31vh)]'
+              : 'max-h-[min(220px,45vh)]'
+          } sm:max-h-[min(320px,55vh)] overflow-y-auto overscroll-contain p-2.5 rounded-lg bg-white/95 dark:bg-neutral-900/95 border border-neutral-200 dark:border-neutral-700 shadow-xl flex flex-col gap-2 text-xs`}
+        >
+          <label class="flex flex-col gap-1">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+              Right Space Mode
+            </span>
+            <select
+              aria-label="Right Viewport Visualizer Mode"
+              value={graph.rightViewportMode}
+              onChange={(e) =>
+                storeState.setRightViewportMode(
+                  (e.target as HTMLSelectElement).value as RightViewportMode
+                )
+              }
+              class="h-7 px-2 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 font-medium"
+            >
+              <option value="loss_surface">{t('right_mode_surface')}</option>
+              <option value="softmax_simplex">{t('right_mode_simplex')}</option>
+              <option value="roc_curve">{t('right_mode_roc')}</option>
+              <option value="svm_feature_3d">{t('right_mode_rbf')}</option>
+              <option value="mlp_grid_warp">{t('right_mode_mlp')}</option>
+            </select>
+          </label>
+
+          {graph.rightViewportMode === 'loss_surface' && (
+            <>
+              <label class="flex flex-col gap-1">
+                <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                  Objective / Loss Function
+                </span>
+                <select
+                  aria-label="Loss Function Type"
+                  value={graph.lossKind}
+                  onChange={(e) =>
+                    storeState.setLossKind(
+                      (e.target as HTMLSelectElement).value as LossKind
+                    )
+                  }
+                  class="h-7 px-2 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 font-medium"
+                >
+                  <option value="mse">MSE (Quadratic)</option>
+                  <option value="mae">MAE (L1 Absolute)</option>
+                  <option value="huber">Huber Loss</option>
+                  <option value="bce">BCEWithLogits</option>
+                  <option value="hinge">Hinge (SVM Margin)</option>
+                  <option value="gaussian_nll">Gaussian NLL</option>
+                  <option value="kl_div">Forward KL D(P||Q)</option>
+                  <option value="reverse_kl_div">Reverse KL D(Q||P)</option>
+                  <option value="rastrigin">Rastrigin Non-Convex</option>
+                </select>
+              </label>
+
+              <label class="flex flex-col gap-1">
+                <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                  Regularization
+                </span>
+                <select
+                  aria-label="Regularization Geometry"
+                  value={graph.regularizationKind}
+                  onChange={(e) =>
+                    storeState.setRegularization(
+                      (e.target as HTMLSelectElement).value as RegularizationKind
+                    )
+                  }
+                  class="h-7 px-2 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 font-medium"
+                >
+                  <option value="none">{t('reg_none')}</option>
+                  <option value="l1">{t('reg_l1')}</option>
+                  <option value="l2">{t('reg_l2')}</option>
+                </select>
+              </label>
+
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-neutral-200 dark:border-neutral-800">
+                <label class="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={graph.batchNormEnabled}
+                    onChange={(e) =>
+                      storeState.setBatchNormEnabled(
+                        (e.target as HTMLInputElement).checked
+                      )
+                    }
+                  />
+                  <span>{t('batchnorm_toggle')}</span>
+                </label>
+
+                <label class="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={graph.showResiduals}
+                    onChange={(e) =>
+                      storeState.setShowResiduals(
+                        (e.target as HTMLInputElement).checked
+                      )
+                    }
+                  />
+                  <span>Residuals r²</span>
+                </label>
+              </div>
+
+              <div class="flex flex-col gap-1 pt-1 border-t border-neutral-200 dark:border-neutral-800">
+                <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                  3D Surface Parameter Axes ({w1Key}, {w2Key})
+                </span>
+                {paramSliderKeys.length >= 2 && (
+                  <div class="grid grid-cols-2 gap-1.5">
+                    <select
+                      aria-label="Surface Axis 1 Parameter"
+                      value={w1Key}
+                      onChange={(e) => {
+                        const nextW1 = (e.target as HTMLSelectElement).value;
+                        const nextW2 =
+                          nextW1 === w2Key
+                            ? (paramSliderKeys.find((k) => k !== nextW1) ?? w2Key)
+                            : w2Key;
+                        storeState.setSurfaceParamAxes(nextW1, nextW2);
+                      }}
+                      class="h-6 px-1.5 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 font-mono text-[11px]"
+                    >
+                      {paramSliderKeys.map((k) => (
+                        <option key={k} value={k}>
+                          X: {k}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Surface Axis 2 Parameter"
+                      value={w2Key}
+                      onChange={(e) => {
+                        const nextW2 = (e.target as HTMLSelectElement).value;
+                        const nextW1 =
+                          nextW2 === w1Key
+                            ? (paramSliderKeys.find((k) => k !== nextW2) ?? w1Key)
+                            : w1Key;
+                        storeState.setSurfaceParamAxes(nextW1, nextW2);
+                      }}
+                      class="h-6 px-1.5 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 font-mono text-[11px]"
+                    >
+                      {paramSliderKeys.map((k) => (
+                        <option key={k} value={k}>
+                          Y: {k}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div class="relative z-10 flex-1 flex flex-col min-h-0">
       {/* Main Split Viewports */}
       <div class="flex-1 grid grid-cols-1 auto-rows-fr md:grid-cols-2 min-h-0 relative">
-        {/* LEFT PANE: 2D Data / Function Space + Interactive Whiteboard */}
+        {/* LEFT PANE: Graph Space — 2D Canvas + Whiteboard OR 3D Math Viewport */}
         {showLeft && (
           <div
             ref={leftContainerRef}
@@ -576,6 +967,24 @@ export function DualViewportPanel({
               !showRight ? 'md:col-span-2' : ''
             }`}
           >
+            {graph.graphDimension === '3d' ? (
+              <Math3DViewport
+                storeState={storeState}
+                isDark={isDark}
+                width={leftSize.width}
+                height={leftSize.height}
+                dpr={dpr}
+                canvasRef={effectiveMath3DCanvasRef}
+                topLeftPrefix={
+                  <>
+                    {renderPaneMaximizeBtn('data')}
+                    {renderGraphDimensionToggle()}
+                  </>
+                }
+                topRightSlot={renderGraph3DOptionsMenu()}
+              />
+            ) : (
+            <>
             <div class="absolute inset-0 overflow-hidden">
             <canvas
               ref={leftCanvasRef}
@@ -872,13 +1281,15 @@ export function DualViewportPanel({
 
             {/* Top-Left & Top-Right Overlay Controls: Compact & Decluttered */}
             <div class="absolute top-2 left-2 right-2 z-20 flex items-start justify-between gap-1.5 pointer-events-none text-[11px]">
-              {/* Left Compact Pill Row: Reset, 1:1, Tangent Probe */}
-              <div class="flex flex-wrap items-center gap-1 pointer-events-auto">
+              {/* Left Compact Pill Row: 2D/3D Toggle, Reset, 1:1, Tangent Probe */}
+              <div class="flex flex-wrap items-center gap-1 min-w-0 pointer-events-auto">
                 {renderPaneMaximizeBtn('data')}
+                {renderGraphDimensionToggle()}
                 <button
                   type="button"
                   onClick={handleResetLeftViewport}
-                  class="flex items-center gap-1 px-2 py-0.5 rounded bg-white/90 dark:bg-neutral-900/90 border border-neutral-300 dark:border-neutral-700 hover:border-orange-500 font-medium shadow-2xs transition-colors"
+                  aria-label={t('reset_view_btn')}
+                  class="flex items-center gap-1 px-2 py-0.5 rounded bg-white/90 dark:bg-neutral-900/90 border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-orange-500 font-medium shadow-2xs transition-colors"
                   title={t('reset_view_tooltip')}
                 >
                   <IconTarget class="w-3 h-3" />
@@ -940,10 +1351,11 @@ export function DualViewportPanel({
                       onClick={() =>
                         storeState.setProbeX(graph.probeX === null ? 0.0 : null)
                       }
-                      class={`px-2 py-0.5 rounded border font-medium shadow-2xs ${
+                      aria-pressed={graph.probeX !== null}
+                      class={`px-2 py-0.5 rounded border font-medium shadow-2xs transition-colors ${
                         graph.probeX !== null
                           ? 'bg-orange-500 text-white border-orange-500'
-                          : 'bg-white/90 dark:bg-neutral-900/90 border-neutral-300 dark:border-neutral-700 hover:border-orange-500'
+                          : 'bg-white/90 dark:bg-neutral-900/90 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-orange-500'
                       }`}
                       title={`Toggle draggable Tangent Probe on primary curve (${displayVar})`}
                     >
@@ -974,7 +1386,16 @@ export function DualViewportPanel({
               >
                 <button
                   type="button"
-                  onClick={() => setLeftToolsOpen((prev) => !prev)}
+                  onClick={() => {
+                    setLeftToolsOpen((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        setLeft3DOptionsOpen(false);
+                        setRightToolsOpen(false);
+                      }
+                      return next;
+                    });
+                  }}
                   aria-expanded={leftToolsOpen || whiteboardTool !== 'cursor'}
                   class={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold shadow-2xs transition-colors ${
                     leftToolsOpen || whiteboardTool !== 'cursor'
@@ -1092,6 +1513,8 @@ export function DualViewportPanel({
                 </button>
               </div>
             )}
+            </>
+            )}
           </div>
         )}
 
@@ -1103,16 +1526,6 @@ export function DualViewportPanel({
               !showLeft ? 'md:col-span-2' : ''
             }`}
           >
-            {graph.rightViewportMode === 'math_3d' ? (
-              <Math3DViewport
-                storeState={storeState}
-                isDark={isDark}
-                width={rightSize.width}
-                height={rightSize.height}
-                dpr={dpr}
-                canvasRef={effectiveMath3DCanvasRef}
-              />
-            ) : (
             <div class="absolute inset-0 overflow-hidden">
             <canvas
               ref={rightGlCanvasRef}
@@ -1392,17 +1805,17 @@ export function DualViewportPanel({
               }}
             />
             </div>
-            )}
 
             {/* Top-Left Live Train/Test Loss Badges & Compact 3D Options Menu [FR-4.1, FR-4.3] */}
             <div class="absolute top-2 left-2 right-2 z-20 flex items-start justify-between gap-1.5 pointer-events-none text-[11px]">
-              <div class="flex flex-wrap items-center gap-1 pointer-events-auto">
+              <div class="flex flex-wrap items-center gap-1 min-w-0 pointer-events-auto">
                 {renderPaneMaximizeBtn('loss')}
                 {graph.rightViewportMode === 'loss_surface' && (
                   <button
                     type="button"
                     onClick={handleResetRightViewport}
-                    class="flex items-center gap-1 px-2 py-0.5 rounded bg-white/90 dark:bg-neutral-900/90 border border-neutral-300 dark:border-neutral-700 hover:border-orange-500 font-medium shadow-2xs transition-colors"
+                    aria-label={t('reset_view_btn')}
+                    class="flex items-center gap-1 px-2 py-0.5 rounded bg-white/90 dark:bg-neutral-900/90 border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-orange-500 font-medium shadow-2xs transition-colors"
                     title={t('reset_view_tooltip')}
                   >
                     <IconTarget class="w-3 h-3" />
@@ -1449,284 +1862,7 @@ export function DualViewportPanel({
                 )}
               </div>
 
-              {/* Consolidated Right Viewport & 3D Options Popover Menu */}
-              <div
-                onClick={(e) => e.stopPropagation()}
-                class="relative flex flex-col items-end pointer-events-auto shrink-0"
-              >
-                <button
-                  type="button"
-                  onClick={() => setRightToolsOpen((prev) => !prev)}
-                  aria-expanded={rightToolsOpen}
-                  class={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold shadow-2xs transition-colors shrink-0 ${
-                    rightToolsOpen
-                      ? 'bg-orange-500 text-white border-orange-500'
-                      : 'bg-white/90 dark:bg-neutral-900/90 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-orange-500'
-                  }`}
-                  title={t('view3d_options_btn')}
-                >
-                  <span>⚙️</span>
-                  <span class="hidden xl:inline">{t('view3d_options_btn')}</span>
-                  <span>{rightToolsOpen ? '▴' : '▾'}</span>
-                </button>
-
-                {rightToolsOpen && (
-                  <div
-                    class={`absolute right-0 top-full mt-1.5 z-30 w-64 max-w-[calc(100vw-1.5rem)] ${
-                      graph.viewMode === 'dual'
-                        ? 'max-h-[min(175px,31vh)]'
-                        : 'max-h-[min(220px,45vh)]'
-                    } sm:max-h-[min(320px,55vh)] overflow-y-auto overscroll-contain p-2.5 rounded-lg bg-white/95 dark:bg-neutral-900/95 border border-neutral-200 dark:border-neutral-700 shadow-xl flex flex-col gap-2 text-xs`}
-                  >
-                    <label class="flex flex-col gap-1">
-                      <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
-                        Right Space Mode
-                      </span>
-                      <select
-                        aria-label="Right Viewport Visualizer Mode"
-                        value={graph.rightViewportMode}
-                        onChange={(e) =>
-                          storeState.setRightViewportMode(
-                            (e.target as HTMLSelectElement).value as RightViewportMode
-                          )
-                        }
-                        class="h-7 px-2 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 font-medium"
-                      >
-                        <option value="math_3d">{t('right_mode_math_3d')}</option>
-                        <option value="loss_surface">{t('right_mode_surface')}</option>
-                        <option value="softmax_simplex">{t('right_mode_simplex')}</option>
-                        <option value="roc_curve">{t('right_mode_roc')}</option>
-                        <option value="svm_feature_3d">{t('right_mode_rbf')}</option>
-                        <option value="mlp_grid_warp">{t('right_mode_mlp')}</option>
-                      </select>
-                    </label>
-
-                    {graph.rightViewportMode === 'math_3d' && (() => {
-                      const b3 = graph.viewport3D ?? DEFAULT_VIEWPORT_3D;
-                      const updateBound = (
-                        key: keyof typeof b3,
-                        raw: string
-                      ): void => {
-                        const val = Number(raw);
-                        if (!Number.isFinite(val)) return;
-                        const next = { ...b3, [key]: val };
-                        if (next.xMax <= next.xMin) next.xMax = next.xMin + 1;
-                        if (next.yMax <= next.yMin) next.yMax = next.yMin + 1;
-                        if (next.zMax <= next.zMin) next.zMax = next.zMin + 1;
-                        storeState.setViewport3D(next);
-                      };
-                      return (
-                        <div class="flex flex-col gap-2 pt-1 border-t border-neutral-200 dark:border-neutral-800">
-                          <div class="flex flex-col gap-1">
-                            <label class="flex items-center gap-1.5 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={graph.show3DAxes !== false}
-                                onChange={(e) =>
-                                  storeState.setMath3DFlags({
-                                    show3DAxes: (e.target as HTMLInputElement).checked,
-                                  })
-                                }
-                              />
-                              <span>{t('math3d_show_axes')}</span>
-                            </label>
-                            <label class="flex items-center gap-1.5 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={graph.show3DBox !== false}
-                                onChange={(e) =>
-                                  storeState.setMath3DFlags({
-                                    show3DBox: (e.target as HTMLInputElement).checked,
-                                  })
-                                }
-                              />
-                              <span>{t('math3d_show_box')}</span>
-                            </label>
-                            <label class="flex items-center gap-1.5 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={graph.show3DGrid !== false}
-                                onChange={(e) =>
-                                  storeState.setMath3DFlags({
-                                    show3DGrid: (e.target as HTMLInputElement).checked,
-                                  })
-                                }
-                              />
-                              <span>{t('math3d_show_grid')}</span>
-                            </label>
-                          </div>
-
-                          <div class="flex flex-col gap-1 pt-1 border-t border-neutral-200 dark:border-neutral-800">
-                            <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
-                              {t('math3d_domain_bounds')}
-                            </span>
-                            {(
-                              [
-                                { axis: 'X', minKey: 'xMin', maxKey: 'xMax' },
-                                { axis: 'Y', minKey: 'yMin', maxKey: 'yMax' },
-                                { axis: 'Z', minKey: 'zMin', maxKey: 'zMax' },
-                              ] as const
-                            ).map((row) => (
-                              <div
-                                key={row.axis}
-                                class="grid grid-cols-[18px_1fr_1fr] items-center gap-1 font-mono text-[11px]"
-                              >
-                                <span class="font-bold text-neutral-500">{row.axis}</span>
-                                <input
-                                  type="number"
-                                  step="0.5"
-                                  value={b3[row.minKey]}
-                                  aria-label={`${row.axis} min`}
-                                  onChange={(e) =>
-                                    updateBound(row.minKey, (e.target as HTMLInputElement).value)
-                                  }
-                                  class="w-full h-6 px-1.5 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
-                                />
-                                <input
-                                  type="number"
-                                  step="0.5"
-                                  value={b3[row.maxKey]}
-                                  aria-label={`${row.axis} max`}
-                                  onChange={(e) =>
-                                    updateBound(row.maxKey, (e.target as HTMLInputElement).value)
-                                  }
-                                  class="w-full h-6 px-1.5 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
-                                />
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                    {graph.rightViewportMode === 'loss_surface' && (
-                      <>
-                        <label class="flex flex-col gap-1">
-                          <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
-                            Objective / Loss Function
-                          </span>
-                          <select
-                            aria-label="Loss Function Type"
-                            value={graph.lossKind}
-                            onChange={(e) =>
-                              storeState.setLossKind(
-                                (e.target as HTMLSelectElement).value as LossKind
-                              )
-                            }
-                            class="h-7 px-2 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 font-medium"
-                          >
-                            <option value="mse">MSE (Quadratic)</option>
-                            <option value="mae">MAE (L1 Absolute)</option>
-                            <option value="huber">Huber Loss</option>
-                            <option value="bce">BCEWithLogits</option>
-                            <option value="hinge">Hinge (SVM Margin)</option>
-                            <option value="gaussian_nll">Gaussian NLL</option>
-                            <option value="kl_div">Forward KL D(P||Q)</option>
-                            <option value="reverse_kl_div">Reverse KL D(Q||P)</option>
-                            <option value="rastrigin">Rastrigin Non-Convex</option>
-                          </select>
-                        </label>
-
-                        <label class="flex flex-col gap-1">
-                          <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
-                            Regularization
-                          </span>
-                          <select
-                            aria-label="Regularization Geometry"
-                            value={graph.regularizationKind}
-                            onChange={(e) =>
-                              storeState.setRegularization(
-                                (e.target as HTMLSelectElement).value as RegularizationKind
-                              )
-                            }
-                            class="h-7 px-2 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 font-medium"
-                          >
-                            <option value="none">{t('reg_none')}</option>
-                            <option value="l1">{t('reg_l1')}</option>
-                            <option value="l2">{t('reg_l2')}</option>
-                          </select>
-                        </label>
-
-                        <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-neutral-200 dark:border-neutral-800">
-                          <label class="flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={graph.batchNormEnabled}
-                              onChange={(e) =>
-                                storeState.setBatchNormEnabled(
-                                  (e.target as HTMLInputElement).checked
-                                )
-                              }
-                            />
-                            <span>{t('batchnorm_toggle')}</span>
-                          </label>
-
-                          <label class="flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={graph.showResiduals}
-                              onChange={(e) =>
-                                storeState.setShowResiduals(
-                                  (e.target as HTMLInputElement).checked
-                                )
-                              }
-                            />
-                            <span>Residuals r²</span>
-                          </label>
-                        </div>
-
-                        <div class="flex flex-col gap-1 pt-1 border-t border-neutral-200 dark:border-neutral-800">
-                          <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
-                            3D Surface Parameter Axes ({w1Key}, {w2Key})
-                          </span>
-                          {paramSliderKeys.length >= 2 && (
-                            <div class="grid grid-cols-2 gap-1.5">
-                              <select
-                                aria-label="Surface Axis 1 Parameter"
-                                value={w1Key}
-                                onChange={(e) => {
-                                  const nextW1 = (e.target as HTMLSelectElement).value;
-                                  const nextW2 =
-                                    nextW1 === w2Key
-                                      ? (paramSliderKeys.find((k) => k !== nextW1) ?? w2Key)
-                                      : w2Key;
-                                  storeState.setSurfaceParamAxes(nextW1, nextW2);
-                                }}
-                                class="h-6 px-1.5 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 font-mono text-[11px]"
-                              >
-                                {paramSliderKeys.map((k) => (
-                                  <option key={k} value={k}>
-                                    X: {k}
-                                  </option>
-                                ))}
-                              </select>
-                              <select
-                                aria-label="Surface Axis 2 Parameter"
-                                value={w2Key}
-                                onChange={(e) => {
-                                  const nextW2 = (e.target as HTMLSelectElement).value;
-                                  const nextW1 =
-                                    nextW2 === w1Key
-                                      ? (paramSliderKeys.find((k) => k !== nextW2) ?? w1Key)
-                                      : w1Key;
-                                  storeState.setSurfaceParamAxes(nextW1, nextW2);
-                                }}
-                                class="h-6 px-1.5 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 font-mono text-[11px]"
-                              >
-                                {paramSliderKeys.map((k) => (
-                                  <option key={k} value={k}>
-                                    Y: {k}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
+              {renderRightOptionsMenu()}
             </div>
           </div>
         )}

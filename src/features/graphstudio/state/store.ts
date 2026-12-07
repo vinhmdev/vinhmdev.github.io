@@ -15,6 +15,7 @@ import type {
   DataPoint2D,
   ExpressionItem,
   ExpressionKind,
+  GraphDimension,
   GraphStateV2,
   HashSessionMode,
   LossKind,
@@ -92,6 +93,7 @@ export function createInitialGraphState(templateId = 'T-00'): GraphStateV2 {
     activeTemplateId: tpl.id,
     title: partial.title ?? 'GraphStudio Session',
     viewMode: partial.viewMode ?? 'dual',
+    graphDimension: partial.graphDimension ?? '2d',
     rightViewportMode: partial.rightViewportMode ?? 'loss_surface',
     subgradConvention: partial.subgradConvention ?? 'zero',
     expressions,
@@ -183,7 +185,7 @@ export function syncSlidersFromExpressions(state: GraphStateV2): GraphStateV2 {
     (s.min === -1 && s.max === 1) ||
     (s.min === 0.01 && s.max === 1);
 
-  const prefer3D = state.rightViewportMode === 'math_3d' && state.viewMode !== 'inference';
+  const prefer3D = state.graphDimension === '3d';
 
   for (const expr of plottable) {
     const trimmed = expr.latex.trim();
@@ -387,15 +389,18 @@ function isPlotKind3D(plotKind?: MathExprPlotKind): boolean {
 
 /**
  * When a user adds or edits a strictly 3D expression (`explicit_3d`, `parametric_*_3d`,
- * `implicit_3d`, `point_3d`, `vector_3d`), computes the atomic viewport update needed to
- * reveal the 3D canvas in the same `commitGraph(..., true)` call (1-step Undo).
+ * `implicit_3d`, `point_3d`, `vector_3d`), computes the atomic Graph pane switch (`2d -> 3d`)
+ * without overwriting `rightViewportMode` (so Loss Surface / ML views are never lost) in the
+ * same `commitGraph(..., true)` call (1-step Undo).
  */
 function resolveAuto3DViewport(
   g: GraphStateV2,
   nextExpressions: ExpressionItem[],
-  changedIds: ReadonlySet<string>
-): { viewMode: ViewMode; rightViewportMode: RightViewportMode } | null {
-  if (g.rightViewportMode === 'math_3d' && g.viewMode !== 'inference') {
+  changedIds: ReadonlySet<string>,
+  mobileTab: MobileTabMode = 'split'
+): { graphDimension: GraphDimension; viewMode?: ViewMode; revealGraphPane?: boolean } | null {
+  const graphHiddenInSplit = g.viewMode === 'dual' && mobileTab === 'loss';
+  if (g.graphDimension === '3d' && g.viewMode !== 'optimization' && !graphHiddenInSplit) {
     return null;
   }
 
@@ -417,25 +422,10 @@ function resolveAuto3DViewport(
   }
   if (!hasChanged3D) return null;
 
-  if (g.viewMode === 'inference') {
-    const hasVisible2D = plottable.some((expr) => {
-      if (!expr.visible) return false;
-      const trimmed = expr.latex.trim();
-      if (!trimmed) return false;
-      const cls = classifyLatexExpression(trimmed, g.symbolOverrides, userFunctions, undefined, {
-        prefer3D: true,
-      });
-      return cls.valid && !isPlotKind3D(cls.plotKind);
-    });
-    return {
-      rightViewportMode: 'math_3d',
-      viewMode: hasVisible2D ? 'dual' : 'optimization',
-    };
-  }
-
   return {
-    rightViewportMode: 'math_3d',
-    viewMode: g.viewMode,
+    graphDimension: '3d',
+    ...(g.viewMode === 'optimization' ? { viewMode: 'dual' as const } : {}),
+    ...(graphHiddenInSplit ? { revealGraphPane: true } : {}),
   };
 }
 
@@ -490,6 +480,7 @@ export interface GraphStoreState {
   resetToBlankCanvas: () => void;
   setWorkspaceMode: (mode: WorkspaceMode) => void;
   setViewMode: (mode: ViewMode) => void;
+  setGraphDimension: (dim: GraphDimension) => void;
   setRightViewportMode: (mode: RightViewportMode) => void;
   setMobileTab: (tab: MobileTabMode) => void;
   setSubgradConvention: (conv: SubgradConvention) => void;
@@ -825,7 +816,7 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
     computeDurationMs: 0,
 
     loadFullState(next, pushUndo = false) {
-      set({ workspaceMode: 'ml', math3DProbe: null, sliderScrubbing: false });
+      set({ workspaceMode: 'ml', mobileTab: 'split', math3DProbe: null, sliderScrubbing: false });
       commitGraph(next, pushUndo);
     },
 
@@ -833,6 +824,7 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
       const next = createInitialGraphState(templateId);
       set({
         workspaceMode: 'ml',
+        mobileTab: 'split',
         math3DProbe: null,
         sliderScrubbing: false,
         whiteboardStrokes: [],
@@ -840,6 +832,13 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
         whiteboardRedoStack: [],
         whiteboardTool: 'cursor',
         brushActive: false,
+        trainLoss: 0,
+        testLoss: 0,
+        lossGrid: new Float32Array(128 * 128),
+        minLoss: 0,
+        maxLoss: 1,
+        vectorField: new Float32Array(50 * 50 * 4),
+        trajectories: { sgd: [], momentum: [], rmsprop: [], adam: [], custom_js: [] },
       });
       commitGraph(next, true);
     },
@@ -848,6 +847,7 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
       const next = createInitialGraphState('T-00');
       set({
         workspaceMode: 'ml',
+        mobileTab: 'split',
         math3DProbe: null,
         sliderScrubbing: false,
         whiteboardStrokes: [],
@@ -855,6 +855,13 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
         whiteboardRedoStack: [],
         whiteboardTool: 'cursor',
         brushActive: false,
+        trainLoss: 0,
+        testLoss: 0,
+        lossGrid: new Float32Array(128 * 128),
+        minLoss: 0,
+        maxLoss: 1,
+        vectorField: new Float32Array(50 * 50 * 4),
+        trajectories: { sgd: [], momentum: [], rmsprop: [], adam: [], custom_js: [] },
       });
       commitGraph(next, true);
     },
@@ -869,19 +876,33 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
       } else {
         set({ workspaceMode: 'ml' });
         if (g.viewMode === 'inference') {
-          commitGraph({ ...g, viewMode: 'dual' }, false);
+          commitGraph({ ...g, viewMode: 'dual' }, false, false, { mobileTab: 'split' });
         }
       }
     },
 
     setViewMode(viewMode) {
-      commitGraph({ ...get().graph, viewMode }, true);
+      const prev = get();
+      const extra: Partial<GraphStoreState> | undefined =
+        viewMode === 'dual' && prev.mobileTab !== 'split' ? { mobileTab: 'split' } : undefined;
+      commitGraph({ ...prev.graph, viewMode }, true, false, extra);
+    },
+
+    setGraphDimension(graphDimension) {
+      const g = get().graph;
+      if (g.graphDimension === graphDimension) return;
+      const extra: Partial<GraphStoreState> =
+        graphDimension === '2d' ? { math3DProbe: null } : { brushActive: false };
+      commitGraph({ ...g, graphDimension }, true, false, extra);
     },
 
     setRightViewportMode(rightViewportMode) {
-      const g = get().graph;
+      const prev = get();
+      const g = prev.graph;
       const viewMode: ViewMode = g.viewMode === 'inference' ? 'dual' : g.viewMode;
-      commitGraph({ ...g, rightViewportMode, viewMode }, true);
+      const extra: Partial<GraphStoreState> | undefined =
+        viewMode === 'dual' && prev.mobileTab === 'data' ? { mobileTab: 'split' } : undefined;
+      commitGraph({ ...g, rightViewportMode, viewMode }, true, false, extra);
     },
 
     setMobileTab(mobileTab) {
@@ -905,7 +926,8 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
     },
 
     updateExpressionLatex(id, latex) {
-      const g = get().graph;
+      const prev = get();
+      const g = prev.graph;
       const inferredLabel = extractLeadingFunctionLabel(latex);
       const expressions = g.expressions.map((e) =>
         e.id === id
@@ -916,8 +938,22 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
             }
           : e
       );
-      const auto3D = resolveAuto3DViewport(g, expressions, new Set([id]));
-      commitGraph(auto3D ? { ...g, expressions, ...auto3D } : { ...g, expressions }, true);
+      const auto3D = resolveAuto3DViewport(g, expressions, new Set([id]), prev.mobileTab);
+      const nextGraph: GraphStateV2 = auto3D
+        ? {
+            ...g,
+            expressions,
+            graphDimension: auto3D.graphDimension,
+            ...(auto3D.viewMode ? { viewMode: auto3D.viewMode } : {}),
+          }
+        : { ...g, expressions };
+      const extra: Partial<GraphStoreState> | undefined = auto3D
+        ? {
+            brushActive: false,
+            ...(auto3D.revealGraphPane ? { mobileTab: 'split' } : {}),
+          }
+        : undefined;
+      commitGraph(nextGraph, true, false, extra);
     },
 
     updateExpressionLabel(id, label) {
@@ -1029,7 +1065,8 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
     },
 
     addExpression(customLatex, customLabel) {
-      const g = get().graph;
+      const prev = get();
+      const g = prev.graph;
       const idx = g.expressions.length;
       const defaultExpr =
         customLatex ?? (isMathTemplateId(g.activeTemplateId) ? '\\sin(x)' : 'w \\cdot x + b');
@@ -1044,13 +1081,28 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
         ...(inferredLabel ? { label: inferredLabel } : {}),
       };
       const expressions = ensureFitTarget([...g.expressions, newExpr]);
-      const auto3D = resolveAuto3DViewport(g, expressions, new Set([newExpr.id]));
-      commitGraph(auto3D ? { ...g, expressions, ...auto3D } : { ...g, expressions }, true);
+      const auto3D = resolveAuto3DViewport(g, expressions, new Set([newExpr.id]), prev.mobileTab);
+      const nextGraph: GraphStateV2 = auto3D
+        ? {
+            ...g,
+            expressions,
+            graphDimension: auto3D.graphDimension,
+            ...(auto3D.viewMode ? { viewMode: auto3D.viewMode } : {}),
+          }
+        : { ...g, expressions };
+      const extra: Partial<GraphStoreState> | undefined = auto3D
+        ? {
+            brushActive: false,
+            ...(auto3D.revealGraphPane ? { mobileTab: 'split' } : {}),
+          }
+        : undefined;
+      commitGraph(nextGraph, true, false, extra);
     },
 
     addExpressionsBatch(items, replaceId) {
       if (items.length === 0) return;
-      const g = get().graph;
+      const prev = get();
+      const g = prev.graph;
       const replaceIdx = replaceId ? g.expressions.findIndex((e) => e.id === replaceId) : -1;
       const stamp = Date.now();
       const created: ExpressionItem[] = items.map((item, i) => {
@@ -1091,18 +1143,29 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
       const auto3D = resolveAuto3DViewport(
         g,
         nextExpressions,
-        new Set(created.map((e) => e.id))
+        new Set(created.map((e) => e.id)),
+        prev.mobileTab
       );
-      commitGraph(
-        auto3D
-          ? { ...g, expressions: nextExpressions, ...auto3D }
-          : { ...g, expressions: nextExpressions },
-        true
-      );
+      const nextGraph: GraphStateV2 = auto3D
+        ? {
+            ...g,
+            expressions: nextExpressions,
+            graphDimension: auto3D.graphDimension,
+            ...(auto3D.viewMode ? { viewMode: auto3D.viewMode } : {}),
+          }
+        : { ...g, expressions: nextExpressions };
+      const extra: Partial<GraphStoreState> | undefined = auto3D
+        ? {
+            brushActive: false,
+            ...(auto3D.revealGraphPane ? { mobileTab: 'split' } : {}),
+          }
+        : undefined;
+      commitGraph(nextGraph, true, false, extra);
     },
 
     setExpressionKind(id, kind) {
-      const g = get().graph;
+      const prev = get();
+      const g = prev.graph;
       const expressions = ensureFitTarget(
         g.expressions.map((e) => {
           if (e.id !== id) return e;
@@ -1111,8 +1174,24 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
         })
       );
       const auto3D =
-        kind === 'plot' ? resolveAuto3DViewport(g, expressions, new Set([id])) : null;
-      commitGraph(auto3D ? { ...g, expressions, ...auto3D } : { ...g, expressions }, true);
+        kind === 'plot'
+          ? resolveAuto3DViewport(g, expressions, new Set([id]), prev.mobileTab)
+          : null;
+      const nextGraph: GraphStateV2 = auto3D
+        ? {
+            ...g,
+            expressions,
+            graphDimension: auto3D.graphDimension,
+            ...(auto3D.viewMode ? { viewMode: auto3D.viewMode } : {}),
+          }
+        : { ...g, expressions };
+      const extra: Partial<GraphStoreState> | undefined = auto3D
+        ? {
+            brushActive: false,
+            ...(auto3D.revealGraphPane ? { mobileTab: 'split' } : {}),
+          }
+        : undefined;
+      commitGraph(nextGraph, true, false, extra);
     },
 
     reorderExpressions(fromIndex, toIndex) {
@@ -2291,6 +2370,7 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
         graph: previous,
         curves,
         cloudMeta,
+        math3DProbe: null,
         sliderScrubbing: false,
         undoStack: prev.undoStack.slice(0, -1),
         redoStack: [prev.graph, ...prev.redoStack].slice(0, MAX_UNDO_STEPS),
@@ -2316,6 +2396,7 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
         graph: next,
         curves,
         cloudMeta,
+        math3DProbe: null,
         sliderScrubbing: false,
         undoStack: [...prev.undoStack, prev.graph].slice(-MAX_UNDO_STEPS),
         redoStack: prev.redoStack.slice(1),
@@ -2348,9 +2429,35 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
     },
 
     setBrushActive(brushActive) {
+      const prev = get();
+      const g = prev.graph;
+      if (brushActive) {
+        const needs2DReveal =
+          g.graphDimension !== '2d' ||
+          g.viewMode === 'optimization' ||
+          (g.viewMode === 'dual' && prev.mobileTab === 'loss');
+        if (needs2DReveal) {
+          const nextViewMode: ViewMode =
+            g.viewMode === 'optimization' ? 'dual' : g.viewMode;
+          commitGraph(
+            { ...g, graphDimension: '2d', viewMode: nextViewMode },
+            false,
+            false,
+            {
+              brushActive: true,
+              whiteboardTool: 'cursor',
+              math3DProbe: null,
+              ...(nextViewMode === 'dual' && prev.mobileTab === 'loss'
+                ? { mobileTab: 'split' }
+                : {}),
+            }
+          );
+          return;
+        }
+      }
       set({
         brushActive,
-        whiteboardTool: brushActive ? 'cursor' : get().whiteboardTool,
+        whiteboardTool: brushActive ? 'cursor' : prev.whiteboardTool,
       });
     },
 
@@ -2474,26 +2581,32 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
     },
 
     applyWorkerResult(res) {
-      const prevCustomTraj = get().trajectories.custom_js;
+      const prev = get();
+      const mlLossSkipped = res.lossGrid.length === 0;
+      const prevCustomTraj = prev.trajectories.custom_js;
       const incomingCustomTraj = res.trajectories.custom_js;
       const trajectories =
         incomingCustomTraj && incomingCustomTraj.length > 0
           ? res.trajectories
-          : prevCustomTraj && prevCustomTraj.length > 0 && get().graph.optimizerRace.enabledOptimizers.custom_js
+          : prevCustomTraj && prevCustomTraj.length > 0 && prev.graph.optimizerRace.enabledOptimizers.custom_js
             ? { ...res.trajectories, custom_js: prevCustomTraj }
             : res.trajectories;
 
       set({
         curves: res.curves,
         ...(res.math3DPackets !== undefined ? { math3DPackets: res.math3DPackets } : {}),
-        trainLoss: res.trainLoss,
-        testLoss: res.testLoss,
-        lossGrid: res.lossGrid,
-        minLoss: res.minLoss,
-        maxLoss: res.maxLoss,
-        vectorField: res.vectorField,
-        trajectories,
-        linkedBrushPull: res.linkedBrushPull,
+        ...(mlLossSkipped
+          ? {}
+          : {
+              trainLoss: res.trainLoss,
+              testLoss: res.testLoss,
+              lossGrid: res.lossGrid,
+              minLoss: res.minLoss,
+              maxLoss: res.maxLoss,
+              vectorField: res.vectorField,
+              trajectories,
+              linkedBrushPull: res.linkedBrushPull,
+            }),
         computeDurationMs: res.computeDurationMs,
       });
     },

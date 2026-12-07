@@ -8,30 +8,38 @@
 
 export function exportDualViewportPng(opts: {
   leftCanvas: HTMLCanvasElement | null;
+  leftMath3DCanvas?: HTMLCanvasElement | null;
   rightGlCanvas: HTMLCanvasElement | null;
   rightOverlayCanvas: HTMLCanvasElement | null;
-  rightMath3DCanvas?: HTMLCanvasElement | null;
   title: string;
   primaryLatex: string;
   isDark: boolean;
 }): void {
   const {
     leftCanvas,
+    leftMath3DCanvas = null,
     rightGlCanvas,
     rightOverlayCanvas,
-    rightMath3DCanvas = null,
     title,
     primaryLatex,
     isDark,
   } = opts;
-  const activeRightMath3D =
-    rightMath3DCanvas && !rightMath3DCanvas.classList.contains('hidden') && rightMath3DCanvas.width > 0
-      ? rightMath3DCanvas
+  const isVisibleCanvas = (
+    c: HTMLCanvasElement | null | undefined
+  ): c is HTMLCanvasElement =>
+    Boolean(c && !c.classList.contains('hidden') && c.width > 0 && c.height > 0);
+
+  const activeLeftCanvas = isVisibleCanvas(leftMath3DCanvas)
+    ? leftMath3DCanvas
+    : isVisibleCanvas(leftCanvas)
+      ? leftCanvas
       : null;
+  const visibleRightOverlay = isVisibleCanvas(rightOverlayCanvas) ? rightOverlayCanvas : null;
+  const visibleRightGl = isVisibleCanvas(rightGlCanvas) ? rightGlCanvas : null;
 
-  if (!leftCanvas && !rightOverlayCanvas && !rightGlCanvas && !activeRightMath3D) return;
+  if (!activeLeftCanvas && !visibleRightOverlay && !visibleRightGl) return;
 
-  const activeCanvas = leftCanvas ?? activeRightMath3D ?? rightOverlayCanvas ?? rightGlCanvas;
+  const activeCanvas = activeLeftCanvas ?? visibleRightOverlay ?? visibleRightGl;
   const dpr =
     activeCanvas && activeCanvas.clientWidth > 0
       ? Math.max(activeCanvas.width / activeCanvas.clientWidth, 1)
@@ -40,16 +48,12 @@ export function exportDualViewportPng(opts: {
         : 2;
 
   const headerH = Math.round(56 * dpr);
-  const lW = leftCanvas?.width ?? 0;
-  const lH = leftCanvas?.height ?? 0;
-  const rawRW = activeRightMath3D
-    ? activeRightMath3D.width
-    : (rightOverlayCanvas?.width ?? rightGlCanvas?.width ?? 0);
-  const rawRH = activeRightMath3D
-    ? activeRightMath3D.height
-    : (rightOverlayCanvas?.height ?? rightGlCanvas?.height ?? 0);
+  const lW = activeLeftCanvas?.width ?? 0;
+  const lH = activeLeftCanvas?.height ?? 0;
+  const rawRW = visibleRightOverlay?.width ?? visibleRightGl?.width ?? 0;
+  const rawRH = visibleRightOverlay?.height ?? visibleRightGl?.height ?? 0;
 
-  // Match right pane height to left pane in Split mode if DPR caps differ (e.g. 3x 2D vs 2x WebGL)
+  // Match right pane height to left pane in Split mode if DPR caps differ (e.g. 2x WebGL vs 3x 2D)
   const scaleRight = lH > 0 && rawRH > 0 && lH !== rawRH ? lH / rawRH : 1;
   const rW = Math.round(rawRW * scaleRight);
   const rH = Math.round(rawRH * scaleRight);
@@ -77,18 +81,14 @@ export function exportDualViewportPng(opts: {
     Math.round(35 * dpr)
   );
 
-  if (leftCanvas && lW > 0) {
-    ctx.drawImage(leftCanvas, 0, headerH);
+  if (activeLeftCanvas && lW > 0) {
+    ctx.drawImage(activeLeftCanvas, 0, headerH, lW, lH);
   }
-  if (activeRightMath3D && rW > 0) {
-    ctx.drawImage(activeRightMath3D, lW, headerH, rW, rH);
-  } else {
-    if (rightGlCanvas && rW > 0 && !rightGlCanvas.classList.contains('hidden')) {
-      ctx.drawImage(rightGlCanvas, lW, headerH, rW, rH);
-    }
-    if (rightOverlayCanvas && rW > 0) {
-      ctx.drawImage(rightOverlayCanvas, lW, headerH, rW, rH);
-    }
+  if (visibleRightGl && rW > 0) {
+    ctx.drawImage(visibleRightGl, lW, headerH, rW, rH);
+  }
+  if (visibleRightOverlay && rW > 0) {
+    ctx.drawImage(visibleRightOverlay, lW, headerH, rW, rH);
   }
 
   const dataUrl = outCanvas.toDataURL('image/png');

@@ -708,6 +708,10 @@ describe('Phase 1–3 — Preact Component Render & Contextual HUD Verification'
     );
     expect(hudLoss).toContain('>r²<');
     expect(hudLoss).toContain('Loss:');
+    expect(hudLoss).toContain('data-testid="graph-dimension-toggle"');
+    expect(hudLoss).toContain('>2D<');
+    expect(hudLoss).toContain('>3D<');
+    expect(hudLoss).toContain(enDict.loss_options_btn);
 
     // 3. 3-tier MobileSheetHandle renders expand/half height pill when open, hides it when collapsed
     const handleHalfHtml = renderToString(
@@ -732,6 +736,9 @@ describe('Phase 1–3 — Preact Component Render & Contextual HUD Verification'
       })
     );
     expect(toolbarHtml).toContain(enDict.explore_examples_btn);
+    expect(toolbarHtml).toContain(enDict.view_inference);
+    expect(toolbarHtml).toContain(enDict.view_optimization);
+    expect(toolbarHtml).toContain(enDict.view_dual);
 
     // 5. FunctionLibraryDrawer uses Pure Titanium Light/Dark neutral classes (no hardcoded #0d1220)
     graphStore.getState().setFunctionLibraryDrawerOpen(true);

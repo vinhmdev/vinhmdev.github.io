@@ -14,6 +14,7 @@ import {
 } from '../renderers/math3d/three-types';
 import { t } from '../scripts/i18n-client';
 import type { GraphStoreState } from '../state/store';
+import { IconTarget } from './icons';
 
 interface Math3DViewportProps {
   storeState: GraphStoreState;
@@ -22,6 +23,8 @@ interface Math3DViewportProps {
   height: number;
   dpr: number;
   canvasRef: RefObject<HTMLCanvasElement | null>;
+  topLeftPrefix?: JSX.Element | null;
+  topRightSlot?: JSX.Element | null;
 }
 
 export function Math3DViewport({
@@ -31,6 +34,8 @@ export function Math3DViewport({
   height,
   dpr,
   canvasRef,
+  topLeftPrefix,
+  topRightSlot,
 }: Math3DViewportProps): JSX.Element {
   const { graph, math3DPackets, math3DProbe } = storeState;
   const engineRef = useRef<Math3DEngineController | null>(null);
@@ -187,71 +192,96 @@ export function Math3DViewport({
     { id: 'xy', labelKey: 'math3d_preset_xy' },
     { id: 'xz', labelKey: 'math3d_preset_xz' },
     { id: 'yz', labelKey: 'math3d_preset_yz' },
-    { id: 'reset', labelKey: 'math3d_preset_reset' },
   ];
 
   return (
-    <div class="absolute inset-0 overflow-hidden select-none">
-      <canvas
-        ref={canvasRef}
-        data-testid="math3d-canvas"
-        class="w-full h-full block cursor-grab active:cursor-grabbing touch-none"
-      />
+    <div class="absolute inset-0 select-none">
+      <div class="absolute inset-0 overflow-hidden">
+        <canvas
+          ref={canvasRef}
+          data-testid="math3d-canvas"
+          class="w-full h-full block cursor-grab active:cursor-grabbing touch-none"
+        />
 
-      {/* Loading / WebGL Error Overlay */}
-      {status === 'loading' && (
-        <div class="pointer-events-none absolute inset-0 flex items-center justify-center bg-neutral-50/60 dark:bg-neutral-950/60 backdrop-blur-[1px]">
-          <span class="px-3 py-1.5 rounded-full bg-white/95 dark:bg-neutral-900/95 border border-neutral-200 dark:border-neutral-800 text-xs font-semibold text-neutral-600 dark:text-neutral-300 shadow-sm">
-            {t('math3d_loading')}
-          </span>
+        {/* Loading / WebGL Error Overlay */}
+        {status === 'loading' && (
+          <div class="pointer-events-none absolute inset-0 flex items-center justify-center bg-neutral-50/60 dark:bg-neutral-950/60 backdrop-blur-[1px]">
+            <span class="px-3 py-1.5 rounded-full bg-white/95 dark:bg-neutral-900/95 border border-neutral-200 dark:border-neutral-800 text-xs font-semibold text-neutral-600 dark:text-neutral-300 shadow-sm">
+              {t('math3d_loading')}
+            </span>
+          </div>
+        )}
+        {status === 'error' && (
+          <div class="absolute inset-0 flex items-center justify-center p-4 bg-neutral-100/90 dark:bg-neutral-950/90">
+            <p class="px-3.5 py-2 rounded-lg border border-red-400/50 bg-red-500/10 text-xs font-semibold text-red-600 dark:text-red-400">
+              {t('math3d_webgl_error')}
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* Top-Left & Top-Right Overlay Controls: Aligned with 2D Pane Layout */}
+      <div
+        data-testid="math3d-top-toolbar"
+        class="absolute top-2 left-2 right-2 z-20 flex items-start justify-between gap-1.5 pointer-events-none text-[11px]"
+      >
+        <div class="flex flex-wrap items-center gap-1 min-w-0 pointer-events-auto">
+          {topLeftPrefix}
+          <button
+            type="button"
+            onClick={() => handlePreset('reset')}
+            aria-label={t('math3d_preset_reset')}
+            class="flex items-center gap-1 px-2 py-0.5 rounded bg-white/90 dark:bg-neutral-900/90 border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-orange-500 font-medium shadow-2xs transition-colors"
+            title={t('math3d_preset_reset')}
+          >
+            <IconTarget class="w-3 h-3" />
+            <span class="hidden xl:inline">{t('math3d_preset_reset')}</span>
+          </button>
+
+          <div class="inline-flex rounded border border-neutral-300 dark:border-neutral-700 bg-white/90 dark:bg-neutral-900/90 overflow-hidden shadow-2xs">
+            {presets.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => handlePreset(p.id)}
+                class="px-1.5 py-0.5 font-mono font-semibold text-neutral-700 dark:text-neutral-200 hover:bg-orange-500/15 hover:text-orange-600 dark:hover:text-orange-400 border-r last:border-r-0 border-neutral-200 dark:border-neutral-800 transition-colors"
+                title={t(p.labelKey)}
+              >
+                {t(p.labelKey)}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToggleProjection}
+            aria-pressed={projection === 'orthographic'}
+            class={`px-2 py-0.5 rounded border font-medium shadow-2xs transition-colors ${
+              projection === 'orthographic'
+                ? 'bg-orange-500 text-white border-orange-500'
+                : 'bg-white/90 dark:bg-neutral-900/90 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-orange-500'
+            }`}
+            title="Toggle Perspective / Orthographic camera"
+          >
+            {projection === 'orthographic' ? t('math3d_proj_ortho') : t('math3d_proj_persp')}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => storeState.setMath3DFlags({ show3DProbe: !showProbe })}
+            aria-pressed={showProbe}
+            class={`px-2 py-0.5 rounded border font-medium shadow-2xs transition-colors ${
+              showProbe
+                ? 'bg-orange-500 text-white border-orange-500'
+                : 'bg-white/90 dark:bg-neutral-900/90 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-orange-500'
+            }`}
+            title={t('math3d_probe_hint')}
+          >
+            {t('math3d_probe_btn')}
+          </button>
         </div>
-      )}
-      {status === 'error' && (
-        <div class="absolute inset-0 flex items-center justify-center p-4 bg-neutral-100/90 dark:bg-neutral-950/90">
-          <p class="px-3.5 py-2 rounded-lg border border-red-400/50 bg-red-500/10 text-xs font-semibold text-red-600 dark:text-red-400">
-            {t('math3d_webgl_error')}
-          </p>
-        </div>
-      )}
 
-      {/* Bottom-Left Compact Camera Presets, Persp/Ortho & Probe Toggle */}
-      <div class="absolute bottom-2.5 left-2.5 z-20 flex flex-wrap items-center gap-1 text-[11px] pointer-events-auto">
-        <div class="inline-flex rounded-md border border-neutral-300 dark:border-neutral-700 bg-white/90 dark:bg-neutral-900/90 overflow-hidden shadow-2xs">
-          {presets.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => handlePreset(p.id)}
-              class="px-2 py-0.5 font-mono font-semibold text-neutral-700 dark:text-neutral-200 hover:bg-orange-500/15 hover:text-orange-600 dark:hover:text-orange-400 border-r last:border-r-0 border-neutral-200 dark:border-neutral-800 transition-colors"
-              title={t(p.labelKey)}
-            >
-              {t(p.labelKey)}
-            </button>
-          ))}
-        </div>
-
-        <button
-          type="button"
-          onClick={handleToggleProjection}
-          class="px-2 py-0.5 rounded-md border border-neutral-300 dark:border-neutral-700 bg-white/90 dark:bg-neutral-900/90 hover:border-orange-500 font-semibold text-neutral-700 dark:text-neutral-200 shadow-2xs transition-colors"
-          title="Toggle Perspective / Orthographic camera"
-        >
-          {projection === 'orthographic' ? t('math3d_proj_ortho') : t('math3d_proj_persp')}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => storeState.setMath3DFlags({ show3DProbe: !showProbe })}
-          aria-pressed={showProbe}
-          class={`px-2 py-0.5 rounded-md border font-semibold shadow-2xs transition-colors ${
-            showProbe
-              ? 'bg-orange-500 text-white border-orange-500'
-              : 'bg-white/90 dark:bg-neutral-900/90 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-orange-500'
-          }`}
-          title={t('math3d_probe_hint')}
-        >
-          {t('math3d_probe_btn')}
-        </button>
+        {topRightSlot}
       </div>
 
       {/* Bottom-Right Surface Probe & Tangent Plane HUD */}

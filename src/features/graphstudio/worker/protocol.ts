@@ -15,6 +15,7 @@ import type {
   CurveRenderPacket,
   DataPoint2D,
   ExpressionItem,
+  GraphDimension,
   LossKind,
   Math3DRenderPacket,
   OptimizerId,
@@ -49,7 +50,9 @@ export interface ComputeJobRequest {
   surfaceParamW1?: string;
   surfaceParamW2?: string;
   functionLibrary?: LibraryFunctionEntry[];
-  /** Optional right viewport mode; when 'math_3d', computes 3D geometry packets instead of ML loss race */
+  /** Optional Graph pane dimension ('2d' | '3d'); when '3d' and Graph pane is visible, computes 3D geometry packets */
+  graphDimension?: GraphDimension;
+  /** Optional right viewport mode ('loss_surface' | 'softmax_simplex' | 'roc_curve' | 'svm_feature_3d' | 'mlp_grid_warp') */
   rightViewportMode?: RightViewportMode;
   /** Optional active view mode ('inference' | 'optimization' | 'dual') */
   viewMode?: ViewMode;

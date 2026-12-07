@@ -111,6 +111,18 @@ function diffNode(expr: MathJsonExpr, v: string): MathJsonExpr {
       return ['Divide', diffNode(u, v), ['Multiply', 3, ['Power', ['Cbrt', u], 2]]];
     }
 
+    case 'NthRoot': {
+      const [u, n] = args;
+      if (diffNode(n, v) === 0) {
+        return [
+          'Multiply',
+          ['Divide', diffNode(u, v), n],
+          ['Power', u, ['Subtract', ['Divide', 1, n], 1]],
+        ];
+      }
+      return diffNode(['Power', u, ['Divide', 1, n]], v);
+    }
+
     case 'Sin': {
       const u = args[0];
       return ['Multiply', ['Cos', u], diffNode(u, v)];
@@ -566,6 +578,8 @@ export function mathJsonToLatex(expr: MathJsonExpr): string {
       return `\\sqrt{${s[0]}}`;
     case 'Cbrt':
       return `\\operatorname{cbrt}(${s[0]})`;
+    case 'NthRoot':
+      return `\\sqrt[${s[1]}]{${s[0]}}`;
     case 'Exp':
       return `e^{${s[0]}}`;
     case 'Ln':

@@ -388,6 +388,47 @@ export function compileJet2Kernel(
         break;
       }
 
+      case 'NthRoot': {
+        const [a, b] = childIds;
+        const bit = nextBit();
+        statements.push(
+          `let v${id} = NaN, d1_${id} = NaN, d2_${id} = NaN, bm${id} = bm${a} | bm${b}, dm${id} = dm${a} | dm${b}; ` +
+            `if (v${b} !== 0.0 && Number.isFinite(v${b}) && Number.isFinite(v${a})) { ` +
+            `  const rn_${id} = Math.round(v${b}); ` +
+            `  const isOddInt_${id} = Math.abs(v${b} - rn_${id}) < 1e-9 && (Math.abs(rn_${id}) % 2 === 1); ` +
+            `  if (v${a} >= 0.0) { v${id} = Math.pow(v${a}, 1.0 / v${b}); } ` +
+            `  else if (isOddInt_${id}) { v${id} = -Math.pow(-v${a}, 1.0 / rn_${id}); } ` +
+            `  bm${id} |= (v${a} >= 0.0 ? ${bit} : 0); ` +
+            `  if (d1_${b} === 0.0 && d2_${b} === 0.0) { ` +
+            `    if (Number.isFinite(v${id}) && Math.abs(v${a}) > 1e-15) { ` +
+            `      const invN_${id} = 1.0 / v${b}; ` +
+            `      const p1_${id} = invN_${id} * v${id} / v${a}; ` +
+            `      const p2_${id} = invN_${id} * (invN_${id} - 1.0) * v${id} / (v${a} * v${a}); ` +
+            `      d1_${id} = p1_${id} * d1_${a}; ` +
+            `      d2_${id} = p1_${id} * d2_${a} + p2_${id} * d1_${a} * d1_${a}; ` +
+            `    } else if (Number.isFinite(v${id})) { d1_${id} = 0.0; d2_${id} = 0.0; } ` +
+            `  } else if (Number.isFinite(v${id}) && v${a} > 0.0) { ` +
+            `    const invN_${id} = 1.0 / v${b}; ` +
+            `    const invN1_${id} = -d1_${b} / (v${b} * v${b}); ` +
+            `    const invN2_${id} = (-d2_${b} * v${b} + 2.0 * d1_${b} * d1_${b}) / (v${b} * v${b} * v${b}); ` +
+            `    const lna_${id} = Math.log(v${a}); ` +
+            `    const u1_${id} = invN1_${id} * lna_${id} + (invN_${id} / v${a}) * d1_${a}; ` +
+            `    d1_${id} = v${id} * u1_${id}; ` +
+            `    d2_${id} = v${id} * (u1_${id} * u1_${id} + invN2_${id} * lna_${id} + 2.0 * invN1_${id} * d1_${a} / v${a} + invN_${id} * (d2_${a} * v${a} - d1_${a} * d1_${a}) / (v${a} * v${a})); ` +
+            `  } ` +
+            `}`
+        );
+        scalarStatements.push(
+          `let v${id} = NaN; ` +
+            `if (v${b} !== 0.0 && Number.isFinite(v${b}) && Number.isFinite(v${a})) { ` +
+            `  const rn_${id} = Math.round(v${b}); ` +
+            `  if (v${a} >= 0.0) { v${id} = Math.pow(v${a}, 1.0 / v${b}); } ` +
+            `  else if (Math.abs(v${b} - rn_${id}) < 1e-9 && (Math.abs(rn_${id}) % 2 === 1)) { v${id} = -Math.pow(-v${a}, 1.0 / rn_${id}); } ` +
+            `}`
+        );
+        break;
+      }
+
       case 'Tanh': {
         const a = childIds[0];
         statements.push(
@@ -1148,6 +1189,16 @@ export function compileMultivarKernel(
         break;
       case 'Cbrt':
         bodyStatements.push(`const v${id} = Math.cbrt(v${c[0]});`);
+        break;
+      case 'NthRoot':
+        bodyStatements.push(
+          `let v${id} = NaN; ` +
+            `if (v${c[1]} !== 0.0 && Number.isFinite(v${c[1]}) && Number.isFinite(v${c[0]})) { ` +
+            `  const rn_${id} = Math.round(v${c[1]}); ` +
+            `  if (v${c[0]} >= 0.0) { v${id} = Math.pow(v${c[0]}, 1.0 / v${c[1]}); } ` +
+            `  else if (Math.abs(v${c[1]} - rn_${id}) < 1e-9 && (Math.abs(rn_${id}) % 2 === 1)) { v${id} = -Math.pow(-v${c[0]}, 1.0 / rn_${id}); } ` +
+            `}`
+        );
         break;
       case 'Tanh':
         bodyStatements.push(`const v${id} = Math.tanh(v${c[0]});`);

@@ -305,9 +305,9 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
     }
   }
 
-  const isMath3DMode = req.rightViewportMode === 'math_3d';
-  const shouldCompute3D = isMath3DMode && req.viewMode !== 'inference';
-  const prefer3D = shouldCompute3D;
+  const isGraph3D = req.graphDimension === '3d';
+  const shouldCompute3D = isGraph3D && req.viewMode !== 'optimization';
+  const prefer3D = isGraph3D;
   const bounds3D = req.viewport3D ?? DEFAULT_VIEWPORT_3D;
 
   const curves: CurveRenderPacket[] = [];
@@ -660,8 +660,8 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
     }
   }
 
-  // Skip ML Loss Surface / 4-Optimizer Race when in Math 3D mode (saves CPU for smooth 60fps 3D)
-  if (isMath3DMode) {
+  // Skip ML Loss Surface / 4-Optimizer Race when viewing 3D Graph full-screen (saves CPU for smooth 60fps 3D)
+  if (shouldCompute3D && req.viewMode === 'inference') {
     const computeDurationMs = performance.now() - t0;
     return {
       type: 'FRAME_RESULT',
@@ -855,6 +855,7 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
     seq: req.seq,
     computeDurationMs,
     curves,
+    ...(shouldCompute3D ? { math3DPackets } : {}),
     trainLoss: trainEval.loss,
     testLoss: testEval.loss,
     lossGrid,
