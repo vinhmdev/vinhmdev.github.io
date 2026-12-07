@@ -525,6 +525,31 @@ export function isVectorLhsAssignment(raw: string): boolean {
   return /^\\vec\s*\{\s*[a-zA-Z][a-zA-Z0-9_]*\s*\}$/.test(lhs);
 }
 
+function rhsContainsSpatialVar(
+  rhs: string,
+  targetVars: ReadonlySet<string>
+): boolean {
+  const cleaned = rhs.replace(/\\[a-zA-Z]+/g, ' ');
+  const idRegex = /[a-zA-Z_][a-zA-Z0-9_]*/g;
+  let m: RegExpExecArray | null;
+  while ((m = idRegex.exec(cleaned)) !== null) {
+    const rawId = m[0];
+    let lookahead = m.index + rawId.length;
+    while (lookahead < cleaned.length && /\s/.test(cleaned[lookahead])) {
+      lookahead++;
+    }
+    const nextChar = cleaned[lookahead] ?? '';
+    if (nextChar === '(' && isKnownFunctionName(rawId)) continue;
+    if (rawId.length > 1 && KNOWN_SYMBOLS.has(rawId)) continue;
+
+    const parts = splitImplicitIdentifier(rawId, nextChar);
+    if (parts.some((part) => targetVars.has(part))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function extractFunctionSignature(raw: string): FunctionSignature | null {
   const s = raw.trim();
   if (!s) return null;
@@ -556,19 +581,17 @@ export function extractFunctionSignature(raw: string): FunctionSignature | null 
       : [];
 
   // Treat self-referencing or 3D implicit spatial equations as implicit F(x,y,z)=0 instead of stripping LHS:
-  // - `z = ... z ...` (e.g. `z = x^2 + y^2 + z^2`)
-  // - `y = ... z ...` or `y = ... y ...` (e.g. `y = x^2 + z^2`, `y = sin(x) + y^2`)
-  // - `x = ... x/y/z ...` (e.g. `x = y^2 + z^2`, `x = y^2`)
+  // - `z = ... z ...` (e.g. `z = x^2 + y^2 + z^2`, `z = xz`)
+  // - `y = ... z ...` or `y = ... y ...` (e.g. `y = xz`, `y = 2z`, `y = x^2 + z^2`, `y = sin(x) + y^2`)
+  // - `x = ... x/y/z ...` (e.g. `x = yz`, `x = y^2 + z^2`, `x = y^2`)
   if (formalParams.length === 0) {
-    const hasVar = (v: string): boolean =>
-      new RegExp(`(?<![a-zA-Z0-9_\\\\])${v}(?![a-zA-Z0-9_])`).test(rhs);
-    if (fnName === 'z' && hasVar('z')) {
+    if (fnName === 'z' && rhsContainsSpatialVar(rhs, new Set(['z']))) {
       return null;
     }
-    if (fnName === 'y' && (hasVar('z') || hasVar('y'))) {
+    if (fnName === 'y' && rhsContainsSpatialVar(rhs, new Set(['y', 'z']))) {
       return null;
     }
-    if (fnName === 'x' && (hasVar('x') || hasVar('y') || hasVar('z'))) {
+    if (fnName === 'x' && rhsContainsSpatialVar(rhs, new Set(['x', 'y', 'z']))) {
       return null;
     }
   }

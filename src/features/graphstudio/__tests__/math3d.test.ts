@@ -54,6 +54,8 @@ import {
   MATH_TEMPLATES,
   QUICK_FORMULA_3D_GROUP,
 } from '../extensions/templates';
+import type { BufferAttribute, LineSegments } from 'three';
+import { buildAxesAndBoxGroup } from '../renderers/math3d/axes-box';
 import {
   computeCameraPreset,
   DEFAULT_VIEWPORT_3D,
@@ -1950,5 +1952,141 @@ describe('Unicode Mathematical Notation & z = sin(√(x² + y²)) Support', () =
     );
     expect(sidebarHtml).toContain('katex');
     expect(sidebarHtml).toContain(enDict.math3d_badge_surface);
+  });
+
+  it('builds both XY (z = 0) and XZ (y = 0) reference grids when showGrid is enabled', () => {
+    const withGrid = buildAxesAndBoxGroup({
+      bounds: DEFAULT_VIEWPORT_3D,
+      isDark: true,
+      showAxes: false,
+      showBox: false,
+      showGrid: true,
+    });
+    const gridXY = withGrid.getObjectByName('math3d-grid-xy') as LineSegments | undefined;
+    const gridXZ = withGrid.getObjectByName('math3d-grid-xz') as LineSegments | undefined;
+    expect(gridXY).toBeDefined();
+    expect(gridXZ).toBeDefined();
+
+    const posXY = gridXY!.geometry.getAttribute('position') as BufferAttribute;
+    const posXZ = gridXZ!.geometry.getAttribute('position') as BufferAttribute;
+    expect(posXY.count).toBeGreaterThan(0);
+    expect(posXZ.count).toBeGreaterThan(0);
+
+    // Every vertex on math3d-grid-xz lies on Math y = 0 (Three.js z === 0) and spans x, z in [-5, 5]
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZMath = Infinity;
+    let maxZMath = -Infinity;
+    for (let i = 0; i < posXZ.count; i++) {
+      const tx = posXZ.getX(i);
+      const ty = posXZ.getY(i);
+      const tz = posXZ.getZ(i);
+      expect(tz).toBe(0);
+      if (tx < minX) minX = tx;
+      if (tx > maxX) maxX = tx;
+      if (ty < minZMath) minZMath = ty;
+      if (ty > maxZMath) maxZMath = ty;
+    }
+    expect(minX).toBe(-5);
+    expect(maxX).toBe(5);
+    expect(minZMath).toBe(-5);
+    expect(maxZMath).toBe(5);
+
+    const withoutGrid = buildAxesAndBoxGroup({
+      bounds: DEFAULT_VIEWPORT_3D,
+      isDark: false,
+      showAxes: false,
+      showBox: false,
+      showGrid: false,
+    });
+    expect(withoutGrid.getObjectByName('math3d-grid-xy')).toBeUndefined();
+    expect(withoutGrid.getObjectByName('math3d-grid-xz')).toBeUndefined();
+  });
+
+  it('classifies implicit multiplication 3D surfaces (y = xz, y = 2xz, y = 2z, x = yz, z = xz) vs z = xy and avoids 2D false positives', () => {
+    for (const eq of ['y = xz', 'y = 2xz', 'y = 2z', 'x = yz', 'z = xz']) {
+      const cls = classifyLatexExpression(eq);
+      expect(cls.valid).toBe(true);
+      expect(cls.plotKind).toBe('implicit_3d');
+      expect(cls.independentVars).toEqual(['x', 'y', 'z']);
+      expect(cls.symbols.filter((s) => s.role !== 'data_var')).toHaveLength(0);
+    }
+
+    // Explicit saddle z = xy and plane z = 2x remain explicit_3d
+    for (const eq of ['z = xy', 'z = 2x']) {
+      const cls = classifyLatexExpression(eq);
+      expect(cls.valid).toBe(true);
+      expect(cls.plotKind).toBe('explicit_3d');
+      expect(cls.independentVars).toEqual(['x', 'y']);
+      expect(cls.symbols.filter((s) => s.role !== 'data_var')).toHaveLength(0);
+    }
+
+    // No false positives on 2D curves (including \zeta, \max, \exp)
+    for (const eq2d of ['y = 2x', 'y = ax + b', 'y = \\zeta \\cdot x', 'y = \\max(x, 0)', 'y = \\exp(x)']) {
+      const cls = classifyLatexExpression(eq2d);
+      expect(cls.valid).toBe(true);
+      expect(cls.plotKind).toBe('curve_2d');
+    }
+
+    // Worker meshes y = xz as a 3D implicit surface satisfying |y - x*z| < 0.25
+    const init = createInitialGraphState('T-00');
+    const res = executeComputeJob({
+      type: 'EVALUATE_FRAME',
+      seq: 1,
+      expressions: [
+        {
+          id: 'imp-y-xz',
+          latex: 'y = xz',
+          kind: 'plot',
+          label: 'y = xz',
+          color: '#f97316',
+          visible: true,
+          lineStyle: 'solid',
+          lineWidth: 2.5,
+          showFirstDerivative: false,
+          showSecondDerivative: false,
+          fitLoss: false,
+        },
+      ],
+      paramValues: {},
+      paramBounds: {},
+      symbolOverrides: {},
+      subgradConvention: 'zero',
+      leftViewport: init.leftViewport,
+      rightViewport: init.rightViewport,
+      screenWidth: 640,
+      screenHeight: 480,
+      dataPoints: [],
+      lossKind: init.lossKind,
+      regularizationKind: init.regularizationKind,
+      regularizationRadius: init.regularizationRadius,
+      batchNormEnabled: false,
+      optimizerRace: init.optimizerRace,
+      hoveredDataPointId: null,
+      graphDimension: '3d',
+      viewMode: 'inference',
+      viewport3D: DEFAULT_VIEWPORT_3D,
+    });
+
+    const pkt = res.math3DPackets?.[0];
+    expect(pkt?.kind).toBe('surface');
+    if (pkt?.kind === 'surface') {
+      expect(pkt.positions.length).toBeGreaterThan(100);
+      expect(pkt.indices.length).toBeGreaterThan(100);
+      for (let k = 0; k < pkt.indices.length; k++) {
+        const vi = pkt.indices[k];
+        const vx = pkt.positions[vi * 3];
+        const vy = pkt.positions[vi * 3 + 1];
+        const vz = pkt.positions[vi * 3 + 2];
+        expect(Math.abs(vy - vx * vz)).toBeLessThan(0.25);
+      }
+    }
+
+    // Adding y = xz to T-00 atomically switches graphDimension 2D -> 3D without losing loss_surface
+    graphStore.getState().selectTemplate('T-00');
+    graphStore.getState().clearAllExpressions();
+    graphStore.getState().addExpression('y = xz', 'y = xz');
+    expect(graphStore.getState().graph.graphDimension).toBe('3d');
+    expect(graphStore.getState().graph.rightViewportMode).toBe('loss_surface');
   });
 });

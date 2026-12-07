@@ -322,7 +322,7 @@
   "math3d_probe_hint": "Click surface to inspect point & tangent plane",
   "math3d_show_axes": "Axes & Labels",
   "math3d_show_box": "Bounding Box",
-  "math3d_show_grid": "z = 0 Grid",
+  "math3d_show_grid": "Reference Grid (XY & XZ)",
   "math3d_domain_bounds": "3D Domain Box",
   "math3d_surface_opacity": "Opacity",
   "math3d_shading_label": "3D Shading",

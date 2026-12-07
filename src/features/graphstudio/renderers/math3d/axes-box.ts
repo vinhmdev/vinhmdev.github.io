@@ -1,5 +1,5 @@
 /**
- * 3D Coordinate Axes, Bounding Box, z = 0 Reference Grid & Crisp Sprite Labels
+ * 3D Coordinate Axes, Bounding Box, XY & XZ Reference Grids & Crisp Sprite Labels
  * (Math Z-up mapped to Three.js Y-up via `mathToThree`).
  */
 import * as THREE from 'three';
@@ -128,27 +128,10 @@ export function buildAxesAndBoxGroup(opts: {
     group.add(boxLine);
   }
 
-  // 2. Reference grid plane at z = 0 (or zMin if 0 is outside [zMin, zMax])
+  // 2. Reference grid planes: XY at z = 0 and XZ at y = 0 (falling back to zMin / yMin if 0 is outside bounds)
   if (showGrid) {
-    const gridZ = zMin <= 0 && zMax >= 0 ? 0 : zMin;
-    const stepX = computeNiceStep(xSpan);
-    const stepY = computeNiceStep(ySpan);
-    const verts: number[] = [];
-
-    const startX = Math.ceil(xMin / stepX) * stepX;
-    for (let x = startX; x <= xMax + 1e-6; x += stepX) {
-      const a = mathToThree(x, yMin, gridZ);
-      const b = mathToThree(x, yMax, gridZ);
-      verts.push(a[0], a[1], a[2], b[0], b[1], b[2]);
-    }
-    const startY = Math.ceil(yMin / stepY) * stepY;
-    for (let y = startY; y <= yMax + 1e-6; y += stepY) {
-      const a = mathToThree(xMin, y, gridZ);
-      const b = mathToThree(xMax, y, gridZ);
-      verts.push(a[0], a[1], a[2], b[0], b[1], b[2]);
-    }
-
-    if (verts.length > 0) {
+    const addGridSegments = (name: string, verts: number[], opacity: number): void => {
+      if (verts.length === 0) return;
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
       const lines = new THREE.LineSegments(
@@ -156,11 +139,51 @@ export function buildAxesAndBoxGroup(opts: {
         new THREE.LineBasicMaterial({
           color: gridColor,
           transparent: true,
-          opacity: isDark ? 0.55 : 0.75,
+          opacity,
+          depthWrite: false,
         })
       );
+      lines.name = name;
       group.add(lines);
+    };
+
+    const gridZ = zMin <= 0 && zMax >= 0 ? 0 : zMin;
+    const gridY = yMin <= 0 && yMax >= 0 ? 0 : yMin;
+    const stepX = computeNiceStep(xSpan);
+    const stepY = computeNiceStep(ySpan);
+    const stepZ = computeNiceStep(zSpan);
+    const startX = Math.ceil(xMin / stepX) * stepX;
+
+    // XY plane (z = gridZ)
+    const vertsXY: number[] = [];
+    for (let x = startX; x <= xMax + 1e-6; x += stepX) {
+      const a = mathToThree(x, yMin, gridZ);
+      const b = mathToThree(x, yMax, gridZ);
+      vertsXY.push(a[0], a[1], a[2], b[0], b[1], b[2]);
     }
+    const startY = Math.ceil(yMin / stepY) * stepY;
+    for (let y = startY; y <= yMax + 1e-6; y += stepY) {
+      const a = mathToThree(xMin, y, gridZ);
+      const b = mathToThree(xMax, y, gridZ);
+      vertsXY.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
+    addGridSegments('math3d-grid-xy', vertsXY, isDark ? 0.55 : 0.75);
+
+    // XZ plane (y = gridY)
+    const vertsXZ: number[] = [];
+    for (let x = startX; x <= xMax + 1e-6; x += stepX) {
+      const a = mathToThree(x, gridY, zMin);
+      const b = mathToThree(x, gridY, zMax);
+      vertsXZ.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
+    const startZ = Math.ceil(zMin / stepZ) * stepZ;
+    for (let z = startZ; z <= zMax + 1e-6; z += stepZ) {
+      if (Math.abs(z - gridZ) < 1e-6) continue;
+      const a = mathToThree(xMin, gridY, z);
+      const b = mathToThree(xMax, gridY, z);
+      vertsXZ.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
+    addGridSegments('math3d-grid-xz', vertsXZ, isDark ? 0.36 : 0.48);
   }
 
   // 3. Coordinate Axes (X = coral-red, Y = emerald-green, Z = sky-blue) + Arrowheads + Labels

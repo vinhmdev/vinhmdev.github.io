@@ -322,7 +322,7 @@
   "math3d_probe_hint": "Bấm lên mặt cong để xem tọa độ & mặt phẳng tiếp tuyến",
   "math3d_show_axes": "Trục tọa độ & Nhãn",
   "math3d_show_box": "Khung hộp 3D",
-  "math3d_show_grid": "Lưới z = 0",
+  "math3d_show_grid": "Lưới tọa độ (XY & XZ)",
   "math3d_domain_bounds": "Miền hộp 3D",
   "math3d_surface_opacity": "Độ mờ đục",
   "math3d_shading_label": "Tô bóng 3D",
