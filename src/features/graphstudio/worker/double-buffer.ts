@@ -52,6 +52,8 @@ export function createDoubleBufferPool(): DoubleBufferPool {
             addBuf(p.uvs);
           } else if (p.kind === 'curve') {
             addBuf(p.positions);
+            addBuf(p.paramValues);
+            addBuf(p.tangents);
           }
         }
       }

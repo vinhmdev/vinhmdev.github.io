@@ -10,17 +10,23 @@
  */
 import * as THREE from 'three';
 import type { SurfaceShadingMode, Viewport3DBounds } from '../../types/state';
+import type { Math3DSceneTransform } from './three-types';
 
 const VERTEX_SHADER = /* glsl */ `
   attribute vec2 aGridUv;
+  uniform vec3 uSceneCenter;
+  uniform vec3 uSceneScale;
   varying vec3 vNormalView;
   varying vec3 vViewPos;
   varying vec3 vMathPos;
+  varying vec3 vScenePos;
   varying vec2 vGridUv;
 
   void main() {
-    // Convert Three.js Y-up position back to Math Z-up for box clipping & contours
-    vMathPos = vec3(position.x, -position.z, position.y);
+    vScenePos = position;
+    // Convert normalized Three.js Y-up position back to Math Z-up for contours & heightmap
+    vec3 mathRel = vec3(position.x / uSceneScale.x, -position.z / uSceneScale.y, position.y / uSceneScale.z);
+    vMathPos = mathRel + uSceneCenter;
     vGridUv = aGridUv;
     vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
     vViewPos = -mvPos.xyz;
@@ -37,13 +43,13 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uShowWireframe;
   uniform float uZMin;
   uniform float uZMax;
-  uniform vec3 uBoxMin;
-  uniform vec3 uBoxMax;
+  uniform vec3 uSceneHalfExtent;
   uniform float uIsDark;
 
   varying vec3 vNormalView;
   varying vec3 vViewPos;
   varying vec3 vMathPos;
+  varying vec3 vScenePos;
   varying vec2 vGridUv;
 
   // Smooth scientific heightmap palette (indigo -> cyan -> emerald -> amber -> coral)
@@ -61,12 +67,12 @@ const FRAGMENT_SHADER = /* glsl */ `
   }
 
   void main() {
-    // Exact Math Z-up bounding box clip with tiny epsilon
-    vec3 eps = vec3(0.015);
+    // Exact normalized scene bounding-box clip (scale-invariant across 1e-6 .. 1e6)
+    vec3 eps = vec3(0.025);
     if (
-      vMathPos.x < uBoxMin.x - eps.x || vMathPos.x > uBoxMax.x + eps.x ||
-      vMathPos.y < uBoxMin.y - eps.y || vMathPos.y > uBoxMax.y + eps.y ||
-      vMathPos.z < uBoxMin.z - eps.z || vMathPos.z > uBoxMax.z + eps.z
+      abs(vScenePos.x) > uSceneHalfExtent.x + eps.x ||
+      abs(vScenePos.z) > uSceneHalfExtent.y + eps.y ||
+      abs(vScenePos.y) > uSceneHalfExtent.z + eps.z
     ) {
       discard;
     }
@@ -87,7 +93,7 @@ const FRAGMENT_SHADER = /* glsl */ `
     float spec = pow(max(dot(N, H1), 0.0), 42.0) * 0.28;
     float rim = pow(1.0 - max(dot(N, V), 0.0), 2.5) * 0.14;
 
-    float zRange = max(uZMax - uZMin, 1e-4);
+    float zRange = max(uZMax - uZMin, 1e-12);
     float hNorm = clamp((vMathPos.z - uZMin) / zRange, 0.0, 1.0);
 
     vec3 albedo = uShadingMode == 1 ? heightPalette(hNorm) : uBaseColor;
@@ -103,7 +109,7 @@ const FRAGMENT_SHADER = /* glsl */ `
     float gridMask = 0.0;
     if (uShowWireframe > 0.5 || uShadingMode == 2) {
       vec2 coord = vGridUv;
-      vec2 grid = abs(fract(coord - 0.5) - 0.5) / max(fwidth(coord), vec2(1e-4));
+      vec2 grid = abs(fract(coord - 0.5) - 0.5) / max(fwidth(coord), vec2(1e-6));
       float line = min(grid.x, grid.y);
       gridMask = 1.0 - min(line, 1.0);
     }
@@ -111,9 +117,9 @@ const FRAGMENT_SHADER = /* glsl */ `
     // Hardware screen-space anti-aliased iso-Z contour lines
     float contourMask = 0.0;
     if (uShowContours > 0.5 && uShadingMode != 2) {
-      float stepZ = max(zRange / 10.0, 0.25);
-      float cCoord = vMathPos.z / stepZ;
-      float cDist = abs(fract(cCoord - 0.5) - 0.5) / max(fwidth(cCoord), 1e-4);
+      float stepZ = max(zRange / 10.0, 1e-12);
+      float cCoord = (vMathPos.z - uZMin) / stepZ;
+      float cDist = abs(fract(cCoord - 0.5) - 0.5) / max(fwidth(cCoord), 1e-6);
       contourMask = 1.0 - min(cDist, 1.0);
     }
 
@@ -155,19 +161,45 @@ export function createSurfaceShaderMaterial(opts: {
   zMax: number;
   bounds: Viewport3DBounds;
   isDark: boolean;
+  sceneTransform?: Math3DSceneTransform;
+  side?: THREE.Side;
+  depthWrite?: boolean;
 }): THREE.ShaderMaterial {
   const baseColor = new THREE.Color(opts.color || '#f97316');
   const isTranslucent = opts.opacity < 0.98 || opts.shading === 'wireframe';
-  // Keep depthWrite enabled for non-wireframe surfaces with opacity >= 0.35 so curved
-  // folded meshes (torus, sphere, gyroid, wave) never self-occlude inside-out.
-  const writeDepth = opts.shading !== 'wireframe' && opts.opacity >= 0.35;
+  const writeDepth =
+    opts.depthWrite !== undefined
+      ? opts.depthWrite
+      : opts.shading !== 'wireframe' && opts.opacity >= 0.85;
+
+  const xf = opts.sceneTransform;
+  const centerVec = xf
+    ? new THREE.Vector3(xf.center[0], xf.center[1], xf.center[2])
+    : new THREE.Vector3(
+        (opts.bounds.xMin + opts.bounds.xMax) * 0.5,
+        (opts.bounds.yMin + opts.bounds.yMax) * 0.5,
+        (opts.bounds.zMin + opts.bounds.zMax) * 0.5
+      );
+  const scaleVec = xf
+    ? new THREE.Vector3(xf.scale[0], xf.scale[1], xf.scale[2])
+    : new THREE.Vector3(1, 1, 1);
+  const halfExtentVec = xf
+    ? new THREE.Vector3(xf.sceneHalfExtent[0], xf.sceneHalfExtent[1], xf.sceneHalfExtent[2])
+    : new THREE.Vector3(
+        (opts.bounds.xMax - opts.bounds.xMin) * 0.5,
+        (opts.bounds.yMax - opts.bounds.yMin) * 0.5,
+        (opts.bounds.zMax - opts.bounds.zMin) * 0.5
+      );
 
   return new THREE.ShaderMaterial({
     vertexShader: VERTEX_SHADER,
     fragmentShader: FRAGMENT_SHADER,
-    side: THREE.DoubleSide,
+    side: opts.side ?? THREE.DoubleSide,
     transparent: isTranslucent,
     depthWrite: writeDepth,
+    polygonOffset: true,
+    polygonOffsetFactor: 2,
+    polygonOffsetUnits: 2,
     uniforms: {
       uBaseColor: { value: baseColor },
       uOpacity: { value: opts.opacity },
@@ -176,8 +208,9 @@ export function createSurfaceShaderMaterial(opts: {
       uShowWireframe: { value: opts.showWireframe ? 1.0 : 0.0 },
       uZMin: { value: opts.zMin },
       uZMax: { value: opts.zMax },
-      uBoxMin: { value: new THREE.Vector3(opts.bounds.xMin, opts.bounds.yMin, opts.bounds.zMin) },
-      uBoxMax: { value: new THREE.Vector3(opts.bounds.xMax, opts.bounds.yMax, opts.bounds.zMax) },
+      uSceneCenter: { value: centerVec },
+      uSceneScale: { value: scaleVec },
+      uSceneHalfExtent: { value: halfExtentVec },
       uIsDark: { value: opts.isDark ? 1.0 : 0.0 },
     },
   });

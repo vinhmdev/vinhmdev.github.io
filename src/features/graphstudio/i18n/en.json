@@ -338,5 +338,8 @@
   "math3d_badge_implicit": "Implicit 3D",
   "math3d_badge_point": "3D Point",
   "math3d_badge_vector": "3D Vector",
-  "math3d_partial_deriv_tooltip": "Toggle Partial Derivatives ∂z/∂x, ∂z/∂y"
+  "math3d_partial_deriv_tooltip": "Toggle Partial Derivatives ∂z/∂x, ∂z/∂y",
+  "math3d_aspect_label": "Aspect Ratio",
+  "math3d_aspect_equal": "Equal Aspect",
+  "math3d_aspect_box_fit": "Box Fit"
 }

@@ -634,9 +634,19 @@ export function DualViewportPanel({
       const val = Number(raw);
       if (!Number.isFinite(val)) return;
       const next = { ...b3, [key]: val };
-      if (next.xMax <= next.xMin) next.xMax = next.xMin + 1;
-      if (next.yMax <= next.yMin) next.yMax = next.yMin + 1;
-      if (next.zMax <= next.zMin) next.zMax = next.zMin + 1;
+      const minGap = Math.max(Math.abs(val) * 1e-4, 1e-9);
+      if (next.xMax <= next.xMin) {
+        if (key === 'xMin') next.xMax = next.xMin + minGap;
+        else next.xMin = next.xMax - minGap;
+      }
+      if (next.yMax <= next.yMin) {
+        if (key === 'yMin') next.yMax = next.yMin + minGap;
+        else next.yMin = next.yMax - minGap;
+      }
+      if (next.zMax <= next.zMin) {
+        if (key === 'zMin') next.zMax = next.zMin + minGap;
+        else next.zMin = next.zMax - minGap;
+      }
       storeState.setViewport3D(next);
     };
 
@@ -736,9 +746,10 @@ export function DualViewportPanel({
                   <span class="font-bold text-neutral-500">{row.axis}</span>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     value={b3[row.minKey]}
                     aria-label={`${row.axis} min`}
+                    aria-valuetext={String(b3[row.minKey])}
                     onChange={(e) =>
                       updateBound(row.minKey, (e.target as HTMLInputElement).value)
                     }
@@ -746,9 +757,10 @@ export function DualViewportPanel({
                   />
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     value={b3[row.maxKey]}
                     aria-label={`${row.axis} max`}
+                    aria-valuetext={String(b3[row.maxKey])}
                     onChange={(e) =>
                       updateBound(row.maxKey, (e.target as HTMLInputElement).value)
                     }
@@ -756,6 +768,38 @@ export function DualViewportPanel({
                   />
                 </div>
               ))}
+            </div>
+
+            <div class="flex flex-col gap-1 pt-1 border-t border-neutral-200 dark:border-neutral-800">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                {t('math3d_aspect_label')}
+              </span>
+              <div class="grid grid-cols-2 gap-1">
+                {(
+                  [
+                    { id: 'equal' as const, label: t('math3d_aspect_equal'), testId: 'math3d-aspect-equal' },
+                    { id: 'box_fit' as const, label: t('math3d_aspect_box_fit'), testId: 'math3d-aspect-box-fit' },
+                  ] as const
+                ).map((mode) => {
+                  const active = (graph.aspectMode3D ?? 'equal') === mode.id;
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      data-testid={mode.testId}
+                      aria-pressed={active}
+                      onClick={() => storeState.setMath3DFlags({ aspectMode3D: mode.id })}
+                      class={`h-6 px-1.5 rounded border text-[10px] font-semibold transition-colors ${
+                        active
+                          ? 'bg-orange-500 text-white border-orange-500'
+                          : 'bg-neutral-50 dark:bg-neutral-800 border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:border-orange-500'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}

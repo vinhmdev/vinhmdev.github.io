@@ -197,9 +197,10 @@ export function CompactSliderCard({
             <span class="text-neutral-400 font-normal">=</span>
             <input
               type="number"
-              step={sl.step}
+              step="any"
               aria-label={`${sl.name} value`}
-              value={Number(sl.value.toFixed(4))}
+              aria-valuetext={String(sl.value)}
+              value={sl.value}
               onChange={(e) => {
                 const raw = Number((e.target as HTMLInputElement).value);
                 if (!Number.isFinite(raw)) return;
@@ -295,6 +296,7 @@ export function CompactSliderCard({
               step={sl.step}
               value={sl.value}
               aria-label={`${sl.name} slider`}
+              aria-valuetext={String(sl.value)}
               onInput={(e) =>
                 storeState.setSliderValue(
                   sl.name,

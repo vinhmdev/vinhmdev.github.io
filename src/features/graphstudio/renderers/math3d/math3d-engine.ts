@@ -27,12 +27,16 @@ import { buildAxesAndBoxGroup, createTextSprite, disposeObjectTree } from './axe
 import { createSurfaceShaderMaterial } from './surface-shader';
 import {
   computeCameraPreset,
+  createSceneTransform,
   DEFAULT_CAMERA_3D,
-  mathToThree,
-  threeToMath,
+  mathDeltaToSceneThree,
+  mathToSceneThree,
+  NORM_SCENE_EXTENT,
+  sceneThreeToMath,
   type Math3DEngineController,
   type Math3DEngineOptions,
   type Math3DSceneFlags,
+  type Math3DSceneTransform,
   type Math3DViewPreset,
 } from './three-types';
 
@@ -49,6 +53,8 @@ export function createMath3DEngine(
 ): Math3DEngineController {
   let bounds: Viewport3DBounds = { ...options.bounds };
   let flags: Math3DSceneFlags = { ...options.flags };
+  let sceneXf: Math3DSceneTransform = createSceneTransform(bounds, flags.aspectMode ?? 'equal');
+  const sceneSpan = NORM_SCENE_EXTENT;
   let currentPackets: Math3DRenderPacket[] = [];
   let projectionMode: 'perspective' | 'orthographic' = options.camera?.projection ?? 'perspective';
   let viewportW = Math.max(canvas.clientWidth || 640, 1);
@@ -78,21 +84,13 @@ export function createMath3DEngine(
   scene.add(ambientLight, dirLight);
 
   const initialCam = options.camera ?? DEFAULT_CAMERA_3D;
-  const initPos = mathToThree(...initialCam.position);
-  const initTarget = mathToThree(...initialCam.target);
+  const initPos = mathToSceneThree(...initialCam.position, sceneXf);
+  const initTarget = mathToSceneThree(...initialCam.target, sceneXf);
 
   const perspCam = new THREE.PerspectiveCamera(42, viewportW / viewportH, 0.05, 1000);
   perspCam.position.set(initPos[0], initPos[1], initPos[2]);
 
-  const getOrthoHalfHeight = (): number => {
-    const span = Math.max(
-      bounds.xMax - bounds.xMin,
-      bounds.yMax - bounds.yMin,
-      bounds.zMax - bounds.zMin,
-      2
-    );
-    return span * 0.85;
-  };
+  const getOrthoHalfHeight = (): number => sceneSpan * 0.85;
   const halfH = getOrthoHalfHeight();
   const aspect = viewportW / viewportH;
   const orthoCam = new THREE.OrthographicCamera(
@@ -100,8 +98,8 @@ export function createMath3DEngine(
     halfH * aspect,
     halfH,
     -halfH,
-    -500,
-    500
+    -sceneSpan * 50,
+    sceneSpan * 50
   );
   orthoCam.position.copy(perspCam.position);
 
@@ -111,6 +109,27 @@ export function createMath3DEngine(
   let controls = createControls(activeCamera);
   controls.target.set(initTarget[0], initTarget[1], initTarget[2]);
   controls.update();
+
+  const syncCameraPlanes = (): void => {
+    const dist = Math.max(activeCamera.position.distanceTo(controls.target), sceneSpan * 0.05);
+    const nextNear = Math.max(dist * 0.002, 0.001);
+    const nextFar = Math.max(dist + sceneSpan * 25, 400);
+    if (
+      Math.abs(perspCam.near - nextNear) > nextNear * 0.05 ||
+      Math.abs(perspCam.far - nextFar) > nextFar * 0.05
+    ) {
+      perspCam.near = nextNear;
+      perspCam.far = nextFar;
+      perspCam.updateProjectionMatrix();
+    }
+    const oHalf = Math.max(sceneSpan * 50, dist * 10);
+    if (Math.abs(orthoCam.far - oHalf) > oHalf * 0.05) {
+      orthoCam.near = -oHalf;
+      orthoCam.far = oHalf;
+      orthoCam.updateProjectionMatrix();
+    }
+  };
+  syncCameraPlanes();
 
   let axesGroup: THREE.Group | null = null;
   const contentGroup = new THREE.Group();
@@ -134,13 +153,18 @@ export function createMath3DEngine(
     ctrl.rotateSpeed = 0.75;
     ctrl.panSpeed = 0.75;
     ctrl.zoomSpeed = 0.95;
+    ctrl.minPolarAngle = 0.01;
+    ctrl.maxPolarAngle = Math.PI - 0.01;
+    ctrl.minDistance = sceneSpan * 0.02;
+    ctrl.maxDistance = sceneSpan * 30;
     ctrl.addEventListener('change', () => {
+      syncCameraPlanes();
       needsRender = true;
     });
     ctrl.addEventListener('end', () => {
       if (!options.onCameraChange) return;
-      const p = threeToMath(cam.position.x, cam.position.y, cam.position.z);
-      const t = threeToMath(ctrl.target.x, ctrl.target.y, ctrl.target.z);
+      const p = sceneThreeToMath(cam.position.x, cam.position.y, cam.position.z, sceneXf);
+      const t = sceneThreeToMath(ctrl.target.x, ctrl.target.y, ctrl.target.z, sceneXf);
       options.onCameraChange({
         position: p,
         target: t,
@@ -162,6 +186,7 @@ export function createMath3DEngine(
       showAxes: flags.showAxes,
       showBox: flags.showBox,
       showGrid: flags.showGrid,
+      aspectMode: flags.aspectMode ?? 'equal',
     });
     scene.add(axesGroup);
     needsRender = true;
@@ -178,14 +203,8 @@ export function createMath3DEngine(
 
   function renderProbeVisuals(probe: Math3DProbeState): void {
     clearProbeVisuals();
-    const span = Math.max(
-      bounds.xMax - bounds.xMin,
-      bounds.yMax - bounds.yMin,
-      bounds.zMax - bounds.zMin,
-      2
-    );
-    const pThree = mathToThree(probe.x, probe.y, probe.z);
-    const nThree = mathToThree(probe.nx, probe.ny, probe.nz);
+    const pThree = mathToSceneThree(probe.x, probe.y, probe.z, sceneXf);
+    const nThree = mathDeltaToSceneThree(probe.nx, probe.ny, probe.nz, sceneXf);
     const nVec = new THREE.Vector3(nThree[0], nThree[1], nThree[2]);
     if (nVec.lengthSq() < 1e-10) {
       nVec.set(0, 1, 0);
@@ -195,7 +214,7 @@ export function createMath3DEngine(
     const pVec = new THREE.Vector3(pThree[0], pThree[1], pThree[2]);
 
     // 1. Glowing hit point sphere
-    const dotGeo = new THREE.SphereGeometry(span * 0.016, 16, 16);
+    const dotGeo = new THREE.SphereGeometry(sceneSpan * 0.016, 16, 16);
     const dotMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#f97316'),
       emissive: new THREE.Color('#f97316'),
@@ -204,10 +223,11 @@ export function createMath3DEngine(
     });
     const dotMesh = new THREE.Mesh(dotGeo, dotMat);
     dotMesh.position.copy(pVec);
+    dotMesh.renderOrder = 4;
     probeGroup.add(dotMesh);
 
-    // 2. Normal vector arrow
-    const arrowLen = span * 0.14;
+    // 2. Normal / tangent vector arrow
+    const arrowLen = sceneSpan * 0.14;
     const arrow = new THREE.ArrowHelper(
       nVec,
       pVec,
@@ -216,31 +236,36 @@ export function createMath3DEngine(
       arrowLen * 0.28,
       arrowLen * 0.16
     );
+    arrow.renderOrder = 4;
     probeGroup.add(arrow);
 
-    // 3. Translucent tangent plane patch perpendicular to normal
-    const planeSize = span * 0.26;
-    const planeGeo = new THREE.PlaneGeometry(planeSize, planeSize);
-    const planeMat = new THREE.MeshBasicMaterial({
-      color: 0xf97316,
-      transparent: true,
-      opacity: 0.26,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const planeMesh = new THREE.Mesh(planeGeo, planeMat);
-    planeMesh.position.copy(pVec).addScaledVector(nVec, 0.004);
-    planeMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), nVec);
-    probeGroup.add(planeMesh);
+    // 3. Translucent tangent plane patch perpendicular to normal (surface probe only)
+    if (!probe.targetKind || probe.targetKind === 'surface') {
+      const planeSize = sceneSpan * 0.26;
+      const planeGeo = new THREE.PlaneGeometry(planeSize, planeSize);
+      const planeMat = new THREE.MeshBasicMaterial({
+        color: 0xf97316,
+        transparent: true,
+        opacity: 0.26,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const planeMesh = new THREE.Mesh(planeGeo, planeMat);
+      planeMesh.position.copy(pVec).addScaledVector(nVec, 0.004);
+      planeMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), nVec);
+      planeMesh.renderOrder = 4;
+      probeGroup.add(planeMesh);
 
-    const edgesGeo = new THREE.EdgesGeometry(planeGeo);
-    const edgesLine = new THREE.LineSegments(
-      edgesGeo,
-      new THREE.LineBasicMaterial({ color: 0xf97316 })
-    );
-    edgesLine.position.copy(planeMesh.position);
-    edgesLine.quaternion.copy(planeMesh.quaternion);
-    probeGroup.add(edgesLine);
+      const edgesGeo = new THREE.EdgesGeometry(planeGeo);
+      const edgesLine = new THREE.LineSegments(
+        edgesGeo,
+        new THREE.LineBasicMaterial({ color: 0xf97316 })
+      );
+      edgesLine.position.copy(planeMesh.position);
+      edgesLine.quaternion.copy(planeMesh.quaternion);
+      edgesLine.renderOrder = 4;
+      probeGroup.add(edgesLine);
+    }
 
     needsRender = true;
   }
@@ -254,12 +279,8 @@ export function createMath3DEngine(
     raycastTargets = [];
     lineMaterials = [];
 
-    const span = Math.max(
-      bounds.xMax - bounds.xMin,
-      bounds.yMax - bounds.yMin,
-      bounds.zMax - bounds.zMin,
-      2
-    );
+    const [cx, cy, cz] = sceneXf.center;
+    const [sx, sy, sz] = sceneXf.scale;
 
     for (const pkt of currentPackets) {
       if (!pkt.visible) continue;
@@ -267,18 +288,28 @@ export function createMath3DEngine(
       if (pkt.kind === 'surface') {
         if (pkt.positions.length === 0 || pkt.indices.length === 0) continue;
         const vertCount = pkt.positions.length / 3;
+        const ox = pkt.originOffset?.[0] ?? 0;
+        const oy = pkt.originOffset?.[1] ?? 0;
+        const oz = pkt.originOffset?.[2] ?? 0;
         const threePos = new Float32Array(pkt.positions.length);
         const threeNorm = new Float32Array(pkt.normals.length);
         for (let i = 0; i < vertCount; i++) {
           const i3 = i * 3;
-          // mathToThree: (x, y, z) -> (x, z, -y)
-          threePos[i3] = pkt.positions[i3];
-          threePos[i3 + 1] = pkt.positions[i3 + 2];
-          threePos[i3 + 2] = -pkt.positions[i3 + 1];
+          const mx = pkt.positions[i3] + ox - cx;
+          const my = pkt.positions[i3 + 1] + oy - cy;
+          const mz = pkt.positions[i3 + 2] + oz - cz;
+          threePos[i3] = mx * sx;
+          threePos[i3 + 1] = mz * sz;
+          threePos[i3 + 2] = -my * sy;
 
-          threeNorm[i3] = pkt.normals[i3];
-          threeNorm[i3 + 1] = pkt.normals[i3 + 2];
-          threeNorm[i3 + 2] = -pkt.normals[i3 + 1];
+          // Transform normals by inverse scale (covariant normal matrix)
+          const nx = pkt.normals[i3] / sx;
+          const ny = pkt.normals[i3 + 1] / sy;
+          const nz = pkt.normals[i3 + 2] / sz;
+          const nLen = Math.hypot(nx, ny, nz) || 1;
+          threeNorm[i3] = nx / nLen;
+          threeNorm[i3 + 1] = nz / nLen;
+          threeNorm[i3 + 2] = -ny / nLen;
         }
 
         const geo = new THREE.BufferGeometry();
@@ -289,38 +320,80 @@ export function createMath3DEngine(
         } else {
           const fallbackUvs = new Float32Array(vertCount * 2);
           for (let i = 0; i < vertCount; i++) {
-            fallbackUvs[i * 2] = pkt.positions[i * 3];
-            fallbackUvs[i * 2 + 1] = pkt.positions[i * 3 + 1];
+            fallbackUvs[i * 2] = pkt.positions[i * 3] + ox;
+            fallbackUvs[i * 2 + 1] = pkt.positions[i * 3 + 1] + oy;
           }
           geo.setAttribute('aGridUv', new THREE.BufferAttribute(fallbackUvs, 2));
         }
         geo.setIndex(new THREE.BufferAttribute(pkt.indices, 1));
         geo.computeBoundingSphere();
 
-        const mat = createSurfaceShaderMaterial({
-          color: pkt.color,
-          opacity: pkt.opacity,
-          shading: pkt.shading,
-          showContours: pkt.showContours,
-          showWireframe: pkt.showWireframe,
-          zMin: pkt.zMin,
-          zMax: pkt.zMax,
-          bounds,
-          isDark: flags.isDark,
-        });
-
-        const mesh = new THREE.Mesh(geo, mat);
-        mesh.renderOrder =
-          pkt.shading === 'wireframe' ? 3 : pkt.opacity >= 0.98 ? 0 : pkt.opacity >= 0.65 ? 1 : 2;
         const meta: SurfaceMeshMeta = {
           exprId: pkt.exprId,
           label: pkt.label,
           color: pkt.color,
           isExplicit: pkt.isExplicit,
         };
-        mesh.userData = meta;
-        contentGroup.add(mesh);
-        raycastTargets.push(mesh);
+
+        const isTwoPassTranslucent = pkt.opacity < 0.85 && pkt.shading !== 'wireframe';
+        if (isTwoPassTranslucent) {
+          const backMat = createSurfaceShaderMaterial({
+            color: pkt.color,
+            opacity: pkt.opacity,
+            shading: pkt.shading,
+            showContours: pkt.showContours,
+            showWireframe: pkt.showWireframe,
+            zMin: pkt.zMin,
+            zMax: pkt.zMax,
+            bounds,
+            isDark: flags.isDark,
+            sceneTransform: sceneXf,
+            side: THREE.BackSide,
+            depthWrite: false,
+          });
+          const frontMat = createSurfaceShaderMaterial({
+            color: pkt.color,
+            opacity: pkt.opacity,
+            shading: pkt.shading,
+            showContours: pkt.showContours,
+            showWireframe: pkt.showWireframe,
+            zMin: pkt.zMin,
+            zMax: pkt.zMax,
+            bounds,
+            isDark: flags.isDark,
+            sceneTransform: sceneXf,
+            side: THREE.FrontSide,
+            depthWrite: false,
+          });
+          const backMesh = new THREE.Mesh(geo, backMat);
+          backMesh.renderOrder = 1;
+          backMesh.userData = meta;
+          const frontMesh = new THREE.Mesh(geo, frontMat);
+          frontMesh.renderOrder = 2;
+          frontMesh.userData = meta;
+          contentGroup.add(backMesh, frontMesh);
+          raycastTargets.push(frontMesh);
+        } else {
+          const mat = createSurfaceShaderMaterial({
+            color: pkt.color,
+            opacity: pkt.opacity,
+            shading: pkt.shading,
+            showContours: pkt.showContours,
+            showWireframe: pkt.showWireframe,
+            zMin: pkt.zMin,
+            zMax: pkt.zMax,
+            bounds,
+            isDark: flags.isDark,
+            sceneTransform: sceneXf,
+            side: THREE.DoubleSide,
+            depthWrite: pkt.shading !== 'wireframe',
+          });
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.renderOrder = pkt.shading === 'wireframe' ? 2 : 0;
+          mesh.userData = meta;
+          contentGroup.add(mesh);
+          raycastTargets.push(mesh);
+        }
       } else if (pkt.kind === 'curve') {
         const ox = pkt.originOffset?.[0] ?? 0;
         const oy = pkt.originOffset?.[1] ?? 0;
@@ -328,11 +401,12 @@ export function createMath3DEngine(
         const style = pkt.lineStyle ?? 'solid';
         const lineWidth = Math.max(0.5, pkt.lineWidth || 2.6);
         const col = new THREE.Color(pkt.color || '#f97316');
-        const dedupEpsSq = (span * 1e-6) ** 2;
-        const degenerateSpan = span * 1e-5;
+        const dedupEpsSq = (sceneSpan * 1e-6) ** 2;
+        const degenerateSpan = sceneSpan * 1e-5;
+        const liftBiasY = pkt.isLifted2D ? 0.015 : 0;
 
         const addFallbackMarker = (tx: number, ty: number, tz: number): void => {
-          const markerGeo = new THREE.SphereGeometry(span * 0.018, 20, 20);
+          const markerGeo = new THREE.SphereGeometry(sceneSpan * 0.018, 20, 20);
           const markerMat = new THREE.MeshStandardMaterial({
             color: col,
             roughness: 0.3,
@@ -371,7 +445,8 @@ export function createMath3DEngine(
             flushSegment();
             continue;
           }
-          const tp = mathToThree(x + ox, y + oy, z + oz);
+          const tp = mathDeltaToSceneThree(x + ox - cx, y + oy - cy, z + oz - cz, sceneXf);
+          tp[1] += liftBiasY;
           if (!hasFirst) {
             firstTx = tp[0];
             firstTy = tp[1];
@@ -402,8 +477,8 @@ export function createMath3DEngine(
         }
 
         const isDashed = style === 'dashed' || style === 'dotted';
-        const dashSize = style === 'dotted' ? span * 0.01 : span * 0.036;
-        const gapSize = style === 'dotted' ? span * 0.022 : span * 0.024;
+        const dashSize = style === 'dotted' ? sceneSpan * 0.01 : sceneSpan * 0.036;
+        const gapSize = style === 'dotted' ? sceneSpan * 0.022 : sceneSpan * 0.024;
 
         for (const segCoords of segments) {
           const geo = new LineGeometry();
@@ -428,8 +503,8 @@ export function createMath3DEngine(
           lineMaterials.push(mat);
         }
       } else if (pkt.kind === 'point') {
-        const tp = mathToThree(...pkt.position);
-        const sphereGeo = new THREE.SphereGeometry(span * 0.018, 20, 20);
+        const tp = mathToSceneThree(...pkt.position, sceneXf);
+        const sphereGeo = new THREE.SphereGeometry(sceneSpan * 0.018, 20, 20);
         const sphereMat = new THREE.MeshStandardMaterial({
           color: new THREE.Color(pkt.color || '#f97316'),
           roughness: 0.3,
@@ -437,21 +512,22 @@ export function createMath3DEngine(
         });
         const sphere = new THREE.Mesh(sphereGeo, sphereMat);
         sphere.position.set(tp[0], tp[1], tp[2]);
+        sphere.renderOrder = 3;
         contentGroup.add(sphere);
 
         if (pkt.label) {
-          const lbl = createTextSprite(pkt.label, pkt.color || '#f97316', 30, span * 0.042);
-          lbl.position.set(tp[0], tp[1] + span * 0.045, tp[2]);
+          const lbl = createTextSprite(pkt.label, pkt.color || '#f97316', 30, sceneSpan * 0.042);
+          lbl.position.set(tp[0], tp[1] + sceneSpan * 0.045, tp[2]);
           contentGroup.add(lbl);
         }
       } else if (pkt.kind === 'vector') {
-        const oThree = mathToThree(...pkt.origin);
+        const oThree = mathToSceneThree(...pkt.origin, sceneXf);
         const tipMath: [number, number, number] = [
           pkt.origin[0] + pkt.direction[0],
           pkt.origin[1] + pkt.direction[1],
           pkt.origin[2] + pkt.direction[2],
         ];
-        const tThree = mathToThree(...tipMath);
+        const tThree = mathToSceneThree(...tipMath, sceneXf);
         const originVec = new THREE.Vector3(oThree[0], oThree[1], oThree[2]);
         const tipVec = new THREE.Vector3(tThree[0], tThree[1], tThree[2]);
         const diffVec = tipVec.clone().sub(originVec);
@@ -459,16 +535,17 @@ export function createMath3DEngine(
         if (totalLen > 1e-6) {
           const dirNorm = diffVec.clone().normalize();
           const col = new THREE.Color(pkt.color || '#f97316');
-          const headLen = Math.min(span * 0.055, totalLen * 0.32);
+          const headLen = Math.min(sceneSpan * 0.055, totalLen * 0.32);
           const headRad = headLen * 0.36;
           const shaftLen = Math.max(totalLen - headLen, 1e-4);
-          const shaftRad = Math.max(span * 0.006, 0.025);
+          const shaftRad = Math.max(sceneSpan * 0.006, 0.025);
 
           const shaftGeo = new THREE.CylinderGeometry(shaftRad, shaftRad, shaftLen, 12);
           const shaftMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.35 });
           const shaft = new THREE.Mesh(shaftGeo, shaftMat);
           shaft.position.copy(originVec).addScaledVector(dirNorm, shaftLen * 0.5);
           shaft.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirNorm);
+          shaft.renderOrder = 3;
           contentGroup.add(shaft);
 
           const coneGeo = new THREE.ConeGeometry(headRad, headLen, 16);
@@ -476,11 +553,12 @@ export function createMath3DEngine(
           const cone = new THREE.Mesh(coneGeo, coneMat);
           cone.position.copy(originVec).addScaledVector(dirNorm, shaftLen + headLen * 0.5);
           cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirNorm);
+          cone.renderOrder = 3;
           contentGroup.add(cone);
 
           if (pkt.label) {
-            const lbl = createTextSprite(pkt.label, pkt.color || '#f97316', 30, span * 0.042);
-            lbl.position.copy(tipVec).addScaledVector(dirNorm, span * 0.04);
+            const lbl = createTextSprite(pkt.label, pkt.color || '#f97316', 30, sceneSpan * 0.042);
+            lbl.position.copy(tipVec).addScaledVector(dirNorm, sceneSpan * 0.04);
             contentGroup.add(lbl);
           }
         }
@@ -514,15 +592,16 @@ export function createMath3DEngine(
     const hits = raycaster.intersectObjects(raycastTargets, false);
 
     // Filter out hits outside the clipped bounding box
+    const epsTol = sceneXf.maxSpan * 0.005;
     const validHit = hits.find((h) => {
-      const m = threeToMath(h.point.x, h.point.y, h.point.z);
+      const m = sceneThreeToMath(h.point.x, h.point.y, h.point.z, sceneXf);
       return (
-        m[0] >= bounds.xMin - 0.02 &&
-        m[0] <= bounds.xMax + 0.02 &&
-        m[1] >= bounds.yMin - 0.02 &&
-        m[1] <= bounds.yMax + 0.02 &&
-        m[2] >= bounds.zMin - 0.02 &&
-        m[2] <= bounds.zMax + 0.02
+        m[0] >= bounds.xMin - epsTol &&
+        m[0] <= bounds.xMax + epsTol &&
+        m[1] >= bounds.yMin - epsTol &&
+        m[1] <= bounds.yMax + epsTol &&
+        m[2] >= bounds.zMin - epsTol &&
+        m[2] <= bounds.zMax + epsTol
       );
     });
 
@@ -533,7 +612,7 @@ export function createMath3DEngine(
     }
 
     const meta = validHit.object.userData as SurfaceMeshMeta;
-    const mPos = threeToMath(validHit.point.x, validHit.point.y, validHit.point.z);
+    const mPos = sceneThreeToMath(validHit.point.x, validHit.point.y, validHit.point.z, sceneXf);
 
     // Smoothly interpolate vertex normals via barycentric coordinates for high-accuracy ∂z/∂x, ∂z/∂y
     let interpNormal = validHit.face?.normal
@@ -564,7 +643,11 @@ export function createMath3DEngine(
       }
     }
 
-    const mNormRaw = threeToMath(interpNormal.x, interpNormal.y, interpNormal.z);
+    const mNormRaw: [number, number, number] = [
+      interpNormal.x * sceneXf.scale[0],
+      -interpNormal.z * sceneXf.scale[1],
+      interpNormal.y * sceneXf.scale[2],
+    ];
     const nLen = Math.hypot(mNormRaw[0], mNormRaw[1], mNormRaw[2]) || 1;
     let nx = mNormRaw[0] / nLen;
     let ny = mNormRaw[1] / nLen;
@@ -624,6 +707,7 @@ export function createMath3DEngine(
         nextBounds.zMax !== bounds.zMax;
       if (!changed) return;
       bounds = { ...nextBounds };
+      sceneXf = createSceneTransform(bounds, flags.aspectMode ?? 'equal');
       const hh = getOrthoHalfHeight();
       const asp = viewportW / Math.max(viewportH, 1);
       orthoCam.left = -hh * asp;
@@ -631,21 +715,28 @@ export function createMath3DEngine(
       orthoCam.top = hh;
       orthoCam.bottom = -hh;
       orthoCam.updateProjectionMatrix();
+      syncCameraPlanes();
       rebuildAxes();
       rebuildContent();
     },
 
     setFlags(nextFlags) {
       const themeChanged = nextFlags.isDark !== flags.isDark;
+      const aspectChanged = (nextFlags.aspectMode ?? 'equal') !== (flags.aspectMode ?? 'equal');
       const axesChanged =
         themeChanged ||
+        aspectChanged ||
         nextFlags.showAxes !== flags.showAxes ||
         nextFlags.showBox !== flags.showBox ||
         nextFlags.showGrid !== flags.showGrid;
       const probeTurnedOff = flags.showProbe && !nextFlags.showProbe;
       flags = { ...nextFlags };
+      if (aspectChanged) {
+        sceneXf = createSceneTransform(bounds, flags.aspectMode ?? 'equal');
+        syncCameraPlanes();
+      }
 
-      if (themeChanged) {
+      if (themeChanged || aspectChanged) {
         applyBackground();
         rebuildContent();
       }
@@ -713,24 +804,26 @@ export function createMath3DEngine(
         controls = createControls(activeCamera);
         controls.target.copy(prevTarget);
       }
-      const p3 = mathToThree(...cam.position);
-      const t3 = mathToThree(...cam.target);
+      const p3 = mathToSceneThree(...cam.position, sceneXf);
+      const t3 = mathToSceneThree(...cam.target, sceneXf);
       activeCamera.position.set(p3[0], p3[1], p3[2]);
       controls.target.set(t3[0], t3[1], t3[2]);
+      syncCameraPlanes();
       controls.update();
       needsRender = true;
     },
 
     setViewPreset(preset: Math3DViewPreset) {
       const { position, target } = computeCameraPreset(preset, bounds);
-      const p3 = mathToThree(...position);
-      const t3 = mathToThree(...target);
+      const p3 = mathToSceneThree(...position, sceneXf);
+      const t3 = mathToSceneThree(...target, sceneXf);
       activeCamera.position.set(p3[0], p3[1], p3[2]);
       if (activeCamera instanceof THREE.OrthographicCamera) {
         activeCamera.zoom = 1;
         activeCamera.updateProjectionMatrix();
       }
       controls.target.set(t3[0], t3[1], t3[2]);
+      syncCameraPlanes();
       controls.update();
       needsRender = true;
       options.onCameraChange?.({ position, target, projection: projectionMode });

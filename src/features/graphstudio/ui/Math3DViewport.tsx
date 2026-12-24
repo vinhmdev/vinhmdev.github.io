@@ -47,6 +47,7 @@ export function Math3DViewport({
   const showBox = graph.show3DBox !== false;
   const showGrid = graph.show3DGrid !== false;
   const showProbe = graph.show3DProbe === true;
+  const aspectMode = graph.aspectMode3D ?? 'equal';
 
   // Keep latest props in a ref so the async dynamic import() callback always
   // initializes the Three.js engine with the freshest packets, dimensions, and flags.
@@ -58,6 +59,7 @@ export function Math3DViewport({
     showBox,
     showGrid,
     showProbe,
+    aspectMode,
     width,
     height,
     dpr,
@@ -73,6 +75,7 @@ export function Math3DViewport({
     showBox,
     showGrid,
     showProbe,
+    aspectMode,
     width,
     height,
     dpr,
@@ -105,6 +108,7 @@ export function Math3DViewport({
               showBox: cur.showBox,
               showGrid: cur.showGrid,
               showProbe: cur.showProbe,
+              aspectMode: cur.aspectMode,
             },
             onCameraChange: (cam) => {
               lastEmittedCamRef.current = cam;
@@ -159,8 +163,9 @@ export function Math3DViewport({
       showBox,
       showGrid,
       showProbe,
+      aspectMode,
     });
-  }, [isDark, showAxes, showBox, showGrid, showProbe]);
+  }, [isDark, showAxes, showBox, showGrid, showProbe, aspectMode]);
 
   // Sync camera projection and external camera changes (e.g., URL hash load / undo / template switch)
   useEffect(() => {

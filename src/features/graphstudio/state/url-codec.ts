@@ -41,6 +41,7 @@ import type {
 } from '../types/state';
 
 export const URL_HASH_PREFIX_V2 = '#v2.dr.';
+export const MAX_STATELESS_URL_CHARS = 2000;
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -69,6 +70,16 @@ function fromBase64Url(b64url: string): Uint8Array {
 
 function num4(n: number): number {
   return Math.round(n * 10000) / 10000;
+}
+
+/** Preserves micro (1e-6, 0.001) & macro (1e6) precision for 3D bounds/camera/paramRange */
+function numCompact(n: number): number {
+  if (!Number.isFinite(n) || n === 0) return 0;
+  const abs = Math.abs(n);
+  if (abs < 1e-3 || abs >= 1e5) {
+    return Number(n.toPrecision(8));
+  }
+  return Number(n.toPrecision(10));
 }
 
 type CompactExprTuple = [string, string, string, number, string?, number?];
@@ -372,31 +383,35 @@ export function packStateToCompactV2(state: GraphStateV2): CompactPayloadV2 {
         item.surfaceOpacity !== undefined ? num4(item.surfaceOpacity) : undefined,
         item.surfaceShading,
         bFlags,
-        item.paramRange ? [num4(item.paramRange[0]), num4(item.paramRange[1])] : undefined,
-        item.paramRangeV ? [num4(item.paramRangeV[0]), num4(item.paramRangeV[1])] : undefined,
+        item.paramRange
+          ? [numCompact(item.paramRange[0]), numCompact(item.paramRange[1])]
+          : undefined,
+        item.paramRangeV
+          ? [numCompact(item.paramRangeV[0]), numCompact(item.paramRangeV[1])]
+          : undefined,
       ];
     }
   }
 
   const v3: CompactPayloadV2['v3'] = state.viewport3D
     ? [
-        num4(state.viewport3D.xMin),
-        num4(state.viewport3D.xMax),
-        num4(state.viewport3D.yMin),
-        num4(state.viewport3D.yMax),
-        num4(state.viewport3D.zMin),
-        num4(state.viewport3D.zMax),
+        numCompact(state.viewport3D.xMin),
+        numCompact(state.viewport3D.xMax),
+        numCompact(state.viewport3D.yMin),
+        numCompact(state.viewport3D.yMax),
+        numCompact(state.viewport3D.zMin),
+        numCompact(state.viewport3D.zMax),
       ]
     : undefined;
 
   const c3: CompactPayloadV2['c3'] = state.camera3D
     ? [
-        num4(state.camera3D.position[0]),
-        num4(state.camera3D.position[1]),
-        num4(state.camera3D.position[2]),
-        num4(state.camera3D.target[0]),
-        num4(state.camera3D.target[1]),
-        num4(state.camera3D.target[2]),
+        numCompact(state.camera3D.position[0]),
+        numCompact(state.camera3D.position[1]),
+        numCompact(state.camera3D.position[2]),
+        numCompact(state.camera3D.target[0]),
+        numCompact(state.camera3D.target[1]),
+        numCompact(state.camera3D.target[2]),
         state.camera3D.projection === 'orthographic' ? 1 : 0,
       ]
     : undefined;
@@ -405,12 +420,14 @@ export function packStateToCompactV2(state: GraphStateV2): CompactPayloadV2 {
     state.show3DAxes !== undefined ||
     state.show3DBox !== undefined ||
     state.show3DGrid !== undefined ||
-    state.show3DProbe !== undefined;
+    state.show3DProbe !== undefined ||
+    state.aspectMode3D !== undefined;
   const f3 = hasCustom3DFlags
     ? (state.show3DAxes !== false ? 1 : 0) |
       (state.show3DBox !== false ? 2 : 0) |
       (state.show3DGrid !== false ? 4 : 0) |
-      (state.show3DProbe === true ? 8 : 0)
+      (state.show3DProbe === true ? 8 : 0) |
+      (state.aspectMode3D === 'box_fit' ? 16 : 0)
     : undefined;
 
   return {
@@ -725,6 +742,8 @@ export function unpackCompactV2ToState(
     show3DBox: typeof f3 === 'number' ? (f3 & 2) !== 0 : undefined,
     show3DGrid: typeof f3 === 'number' ? (f3 & 4) !== 0 : undefined,
     show3DProbe: typeof f3 === 'number' ? (f3 & 8) !== 0 : undefined,
+    aspectMode3D:
+      typeof f3 === 'number' && (f3 & 16) !== 0 ? 'box_fit' : undefined,
     functionLibrary:
       compact.fl ??
       fallbackBase.functionLibrary ??
@@ -807,6 +826,7 @@ export function migrateSchemaToV2(
       show3DBox: partial.show3DBox,
       show3DGrid: partial.show3DGrid,
       show3DProbe: partial.show3DProbe,
+      aspectMode3D: partial.aspectMode3D,
     };
   }
 

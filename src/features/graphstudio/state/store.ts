@@ -19,6 +19,7 @@ import type {
   GraphStateV2,
   HashSessionMode,
   LossKind,
+  Math3DAspectMode,
   Math3DCameraState,
   Math3DProbeState,
   Math3DRenderPacket,
@@ -149,6 +150,7 @@ export function createInitialGraphState(templateId = 'T-00'): GraphStateV2 {
     show3DBox: partial.show3DBox,
     show3DGrid: partial.show3DGrid,
     show3DProbe: partial.show3DProbe,
+    aspectMode3D: partial.aspectMode3D,
     functionLibrary:
       partial.functionLibrary ??
       DEFAULT_FUNCTION_LIBRARY.map((entry) => ({ ...entry })),
@@ -570,6 +572,7 @@ export interface GraphStoreState {
     show3DBox?: boolean;
     show3DGrid?: boolean;
     show3DProbe?: boolean;
+    aspectMode3D?: Math3DAspectMode;
   }) => void;
   setMath3DProbe: (probe: Math3DProbeState | null) => void;
   setOrbit3D: (pitch: number, yaw: number, zScale?: number) => void;
@@ -2098,6 +2101,7 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
           ...(patch.show3DBox !== undefined ? { show3DBox: patch.show3DBox } : {}),
           ...(patch.show3DGrid !== undefined ? { show3DGrid: patch.show3DGrid } : {}),
           ...(patch.show3DProbe !== undefined ? { show3DProbe: patch.show3DProbe } : {}),
+          ...(patch.aspectMode3D !== undefined ? { aspectMode3D: patch.aspectMode3D } : {}),
         },
         false,
         true

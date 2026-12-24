@@ -27,7 +27,7 @@ import { meshImplicitSurfaceNets } from '../core/geometry3d/implicit-surface-net
 import {
   clipSegment3DLiangBarsky,
   meshParametricSurface3D,
-  sampleParametricCurve3D,
+  sampleParametricCurve3DAdaptive,
 } from '../core/geometry3d/parametric-mesher';
 import {
   computeLossSurfaceAndVectorField,
@@ -545,14 +545,24 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
             (bounds3D.yMin + bounds3D.yMax) * 0.5,
             (bounds3D.zMin + bounds3D.zMax) * 0.5,
           ];
-          const positions = sampleParametricCurve3D(
+          const sampled = sampleParametricCurve3DAdaptive(
             kx,
             ky,
             kz,
             req.paramValues,
             tRange,
-            req.interactive ? 180 : 360,
-            bounds3D
+            {
+              bounds: bounds3D,
+              maxDepth: req.interactive ? 4 : 6,
+              maxPoints: req.interactive ? 1024 : 4096,
+              seedSegments: req.interactive ? 64 : 128,
+              domainPredicate: compiled.domainCondKernel
+                ? (tVal) => compiled.domainCondKernel!.eval1(tVal, req.paramValues) > 0.5
+                : undefined,
+              strictMin: compiled.domainStrictMin,
+              strictMax: compiled.domainStrictMax,
+              originOffset,
+            }
           );
           math3DPackets.push({
             kind: 'curve',
@@ -562,8 +572,11 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
             visible: true,
             lineWidth: item.lineWidth ?? 2.6,
             lineStyle: item.lineStyle,
-            originOffset,
-            positions,
+            originOffset: sampled.originOffset,
+            positions: sampled.positions,
+            paramValues: sampled.paramValues,
+            tangents: sampled.tangents,
+            isDegeneratePoint: sampled.isDegeneratePoint || undefined,
           });
         }
       } else if (plotKind === 'implicit_3d' && compiled.scalar3DKernel) {
@@ -642,6 +655,8 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
         });
         const numPts = pts2d.length >> 1;
         const clipped: number[] = [];
+        const paramVals: number[] = [];
+        const tangents: number[] = [];
         const zPlane = bounds3D.zMin <= 0 && bounds3D.zMax >= 0 ? 0 : bounds3D.zMin;
         const originOffset: [number, number, number] = [
           (bounds3D.xMin + bounds3D.xMax) * 0.5,
@@ -659,6 +674,8 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
           if (!Number.isFinite(xVal) || !Number.isFinite(yVal)) {
             if (!lastWasBreak) {
               clipped.push(NaN, NaN, NaN);
+              paramVals.push(NaN);
+              tangents.push(NaN, NaN, NaN);
               lastWasBreak = true;
             }
             hasPrev = false;
@@ -677,15 +694,22 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
             if (!seg) {
               if (!lastWasBreak) {
                 clipped.push(NaN, NaN, NaN);
+                paramVals.push(NaN);
+                tangents.push(NaN, NaN, NaN);
                 lastWasBreak = true;
               }
             } else {
+              const dSegX = xVal - prevX;
+              const dSegY = yVal - prevY;
+              const slope = Math.abs(dSegX) > 1e-12 ? dSegY / dSegX : 0;
               if (lastWasBreak) {
                 clipped.push(
                   seg.ax - originOffset[0],
                   seg.ay - originOffset[1],
                   seg.az - originOffset[2]
                 );
+                paramVals.push(seg.ax);
+                tangents.push(1, slope, 0);
                 lastWasBreak = false;
               }
               clipped.push(
@@ -693,8 +717,12 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
                 seg.by - originOffset[1],
                 seg.bz - originOffset[2]
               );
+              paramVals.push(seg.bx);
+              tangents.push(1, slope, 0);
               if (seg.t1 < 1.0 - 1e-12) {
                 clipped.push(NaN, NaN, NaN);
+                paramVals.push(NaN);
+                tangents.push(NaN, NaN, NaN);
                 lastWasBreak = true;
               }
             }
@@ -715,6 +743,8 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
           originOffset,
           isLifted2D: true,
           positions: new Float32Array(clipped),
+          paramValues: new Float32Array(paramVals),
+          tangents: new Float32Array(tangents),
         });
       }
     }

@@ -38,9 +38,10 @@ export function meshExplicitSurface(
   const zs = new Float64Array(totalVerts);
   kernel.fillGrid2D(xs, ys, params, zs);
 
-  const zSpan = Math.max(bounds.zMax - bounds.zMin, 1.0);
-  const zHardLimit = Math.max(zSpan * 20, 500);
-  const poleJumpThresh = Math.max(zSpan * 1.8, 12.0);
+  const zSpan = Math.max(bounds.zMax - bounds.zMin, 1e-12);
+  const zCenter = (bounds.zMin + bounds.zMax) * 0.5;
+  const zHardLimit = Math.max(zSpan * 20, 1e-6);
+  const poleJumpThresh = Math.max(zSpan * 1.8, 1e-9);
 
   const valid = new Uint8Array(totalVerts);
   const positions = new Float32Array(totalVerts * 3);
@@ -57,7 +58,7 @@ export function meshExplicitSurface(
       const idx = rowOff + i;
       const x = xs[i];
       const z = zs[idx];
-      const ok = Number.isFinite(z) && Math.abs(z) <= zHardLimit;
+      const ok = Number.isFinite(z) && Math.abs(z - zCenter) <= zHardLimit;
       valid[idx] = ok ? 1 : 0;
 
       const p3 = idx * 3;

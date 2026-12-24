@@ -118,6 +118,538 @@ export function getBoundsMaxSpan(bounds?: Viewport3DBounds): number {
   );
 }
 
+export interface AdaptiveParametricCurveOptions {
+  bounds: Viewport3DBounds;
+  maxDepth?: number;
+  maxPoints?: number;
+  seedSegments?: number;
+  domainPredicate?: (t: number) => boolean;
+  strictMin?: boolean;
+  strictMax?: boolean;
+  /** Optional explicit Float64 origin offset subtracted before writing Float32 positions */
+  originOffset?: [number, number, number];
+}
+
+export interface SampleParametricCurve3DResult {
+  positions: Float32Array;
+  paramValues: Float32Array;
+  tangents: Float32Array;
+  originOffset: [number, number, number];
+  pointCount: number;
+  breakCount: number;
+  isDegeneratePoint: boolean;
+  seamClosed: boolean;
+}
+
+interface CurveSample {
+  t: number;
+  x: number;
+  y: number;
+  z: number;
+  valid: boolean;
+}
+
+/**
+ * Adaptive 3D parametric curve sampler with:
+ * - Adaptive chord/curvature subdivision (`maxDepth = 6`, hard cap `maxPoints = 4096`)
+ * - 2-tier discontinuity splitting (Tier a: asymptote/divergence, Tier b: finite step jump)
+ * - 14-step domain boundary bisection at `NaN <-> finite` transitions
+ * - Seam closure when `dist(p(tMin), p(tMax)) < 1e-4 * maxSpan`
+ * - Degenerate constant-curve marker fallback (`r(t) = (1, 1, 1)`)
+ * - Exact Liang–Barsky 3D bounding-box clipping in Float64
+ * - Float64 -> Float32 CPU origin shift for far-from-origin (`1e6`) & micro (`1e-6`) precision
+ */
+export function sampleParametricCurve3DAdaptive(
+  kx: CompiledMultivarKernel,
+  ky: CompiledMultivarKernel,
+  kz: CompiledMultivarKernel,
+  params: Record<string, number>,
+  tRange: [number, number],
+  options: AdaptiveParametricCurveOptions
+): SampleParametricCurve3DResult {
+  const {
+    bounds,
+    maxDepth = 6,
+    maxPoints = 4096,
+    seedSegments = 128,
+    domainPredicate,
+    strictMin = false,
+    strictMax = false,
+  } = options;
+
+  const originOffset: [number, number, number] = options.originOffset ?? [
+    (bounds.xMin + bounds.xMax) * 0.5,
+    (bounds.yMin + bounds.yMax) * 0.5,
+    (bounds.zMin + bounds.zMax) * 0.5,
+  ];
+  const [ox, oy, oz] = originOffset;
+  const maxSpan = getBoundsMaxSpan(bounds);
+  const coordGuard = Math.max(maxSpan * 1e6, 1e12);
+  const [rawTMin, rawTMax] = tRange;
+
+  const emptyResult = (isDegeneratePoint = false): SampleParametricCurve3DResult => ({
+    positions: new Float32Array(0),
+    paramValues: new Float32Array(0),
+    tangents: new Float32Array(0),
+    originOffset,
+    pointCount: 0,
+    breakCount: 0,
+    isDegeneratePoint,
+    seamClosed: false,
+  });
+
+  if (!Number.isFinite(rawTMin) || !Number.isFinite(rawTMax) || rawTMin > rawTMax) {
+    return emptyResult();
+  }
+
+  const evalAt = (t: number): CurveSample => {
+    if (domainPredicate && !domainPredicate(t)) {
+      return { t, x: NaN, y: NaN, z: NaN, valid: false };
+    }
+    const x = kx.eval1(t, params);
+    const y = ky.eval1(t, params);
+    const z = kz.eval1(t, params);
+    const valid =
+      Number.isFinite(x) &&
+      Number.isFinite(y) &&
+      Number.isFinite(z) &&
+      Math.abs(x - ox) <= coordGuard &&
+      Math.abs(y - oy) <= coordGuard &&
+      Math.abs(z - oz) <= coordGuard;
+    return { t, x, y, z, valid };
+  };
+
+  const tSpan = rawTMax - rawTMin;
+  if (tSpan === 0) {
+    if (strictMin || strictMax) return emptyResult();
+    const s = evalAt(rawTMin);
+    if (!s.valid || !isPointInsideBounds3D(s.x, s.y, s.z, bounds, maxSpan * 1e-6)) {
+      return emptyResult();
+    }
+    return {
+      positions: new Float32Array([s.x - ox, s.y - oy, s.z - oz]),
+      paramValues: new Float32Array([s.t]),
+      tangents: new Float32Array([0, 0, 0]),
+      originOffset,
+      pointCount: 1,
+      breakCount: 0,
+      isDegeneratePoint: true,
+      seamClosed: false,
+    };
+  }
+
+  // Nudge endpoints inward slightly for strict open intervals `{a < t < b}`
+  const epsEdge = Math.max(tSpan * 1e-7, 1e-12);
+  const tMin = strictMin ? rawTMin + epsEdge : rawTMin;
+  const tMax = strictMax ? rawTMax - epsEdge : rawTMax;
+  if (tMin >= tMax) return emptyResult();
+
+  const effSpan = tMax - tMin;
+  const chordTol = maxSpan * 0.004;
+  const sinBendTol = Math.sin((6 * Math.PI) / 180);
+  const cosBendTolSq = 1 - sinBendTol * sinBendTol;
+  const dtMin = Math.max(effSpan / 65536, 1e-12 * Math.max(1, Math.abs(tMin), Math.abs(tMax)));
+
+  const computeTangent = (t: number, centerSample?: CurveSample): [number, number, number] => {
+    const h = Math.max(effSpan * 1e-5, 1e-7 * Math.max(1, Math.abs(t)));
+    const tL = Math.max(tMin, t - h);
+    const tR = Math.min(tMax, t + h);
+    const sL = tL === t && centerSample ? centerSample : evalAt(tL);
+    const sR = tR === t && centerSample ? centerSample : evalAt(tR);
+    if (sL.valid && sR.valid && tR > tL) {
+      const inv = 1 / (tR - tL);
+      return [(sR.x - sL.x) * inv, (sR.y - sL.y) * inv, (sR.z - sL.z) * inv];
+    }
+    if (centerSample?.valid && sR.valid && tR > t) {
+      const inv = 1 / (tR - t);
+      return [(sR.x - centerSample.x) * inv, (sR.y - centerSample.y) * inv, (sR.z - centerSample.z) * inv];
+    }
+    if (centerSample?.valid && sL.valid && t > tL) {
+      const inv = 1 / (t - tL);
+      return [(centerSample.x - sL.x) * inv, (centerSample.y - sL.y) * inv, (centerSample.z - sL.z) * inv];
+    }
+    return [0, 0, 0];
+  };
+
+  // Seed grid used both for adaptive recursion and robust median segment length baseline
+  const nSeeds = Math.max(8, Math.min(seedSegments, Math.max(8, Math.floor(maxPoints / 2))));
+  const seeds: CurveSample[] = new Array(nSeeds + 1);
+  for (let i = 0; i <= nSeeds; i++) {
+    seeds[i] = evalAt(tMin + (i / nSeeds) * effSpan);
+  }
+
+  const seedDists: number[] = [];
+  for (let i = 0; i < nSeeds; i++) {
+    const a = seeds[i];
+    const b = seeds[i + 1];
+    if (a.valid && b.valid) {
+      seedDists.push(Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z));
+    }
+  }
+  seedDists.sort((a, b) => a - b);
+  const medianSeedDist =
+    seedDists.length > 0 ? seedDists[Math.floor(seedDists.length * 0.5)] : 0;
+
+  const rawSamples: (CurveSample | null)[] = [];
+  let lastWasBreak = true;
+  let budgetLeft = Math.max(4, maxPoints);
+
+  const pushSample = (s: CurveSample): void => {
+    if (!s.valid) {
+      pushBreak();
+      return;
+    }
+    if (budgetLeft <= 0) return;
+    rawSamples.push(s);
+    lastWasBreak = false;
+    budgetLeft--;
+  };
+
+  const pushBreak = (): void => {
+    if (!lastWasBreak) {
+      rawSamples.push(null);
+      lastWasBreak = true;
+    }
+  };
+
+  const bisectBoundary = (
+    a: CurveSample,
+    b: CurveSample
+  ): { validEdge: CurveSample | null } => {
+    let lo = a;
+    let hi = b;
+    for (let it = 0; it < 14; it++) {
+      const midT = 0.5 * (lo.t + hi.t);
+      if (midT === lo.t || midT === hi.t) break;
+      const mid = evalAt(midT);
+      if (mid.valid === lo.valid) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return { validEdge: lo.valid ? lo : hi.valid ? hi : null };
+  };
+
+  const bisectJumpOrPole = (
+    a: CurveSample,
+    b: CurveSample
+  ): { isDiscontinuity: boolean; left: CurveSample; right: CurveSample } => {
+    const origDist = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+    let lo = a;
+    let hi = b;
+    for (let it = 0; it < 16; it++) {
+      const dt = hi.t - lo.t;
+      if (dt <= dtMin) break;
+      const midT = 0.5 * (lo.t + hi.t);
+      if (midT === lo.t || midT === hi.t) break;
+      const mid = evalAt(midT);
+      if (!mid.valid) {
+        return { isDiscontinuity: true, left: lo, right: hi };
+      }
+      const dL = Math.hypot(mid.x - lo.x, mid.y - lo.y, mid.z - lo.z);
+      const dR = Math.hypot(hi.x - mid.x, hi.y - mid.y, hi.z - mid.z);
+      if (dL >= dR) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    const finalDist = Math.hypot(hi.x - lo.x, hi.y - lo.y, hi.z - lo.z);
+    // Discontinuity if the gap fails to shrink to 0 (finite step jump or pole blowup)
+    const isDiscontinuity =
+      (origDist > 1e-12 && finalDist > 0.25 * origDist && finalDist > maxSpan * 1e-4) ||
+      finalDist > maxSpan * 2.0;
+    return { isDiscontinuity, left: lo, right: hi };
+  };
+
+  const subdivide = (a: CurveSample, b: CurveSample, depth: number): void => {
+    if (budgetLeft <= 0) return;
+
+    if (!a.valid && !b.valid) {
+      pushBreak();
+      return;
+    }
+
+    // Domain boundary transition (NaN <-> finite): 14-step bisection
+    if (a.valid !== b.valid) {
+      const { validEdge } = bisectBoundary(a, b);
+      if (a.valid) {
+        if (validEdge) pushSample(validEdge);
+        pushBreak();
+      } else {
+        pushBreak();
+        if (validEdge) pushSample(validEdge);
+      }
+      return;
+    }
+
+    const dAB = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+    const midT = 0.5 * (a.t + b.t);
+    if (midT === a.t || midT === b.t || b.t - a.t <= dtMin) {
+      const midCheck = evalAt(midT);
+      if (!midCheck.valid || dAB > Math.max(medianSeedDist * 6, maxSpan * 0.5)) {
+        pushBreak();
+      } else {
+        pushSample(b);
+      }
+      return;
+    }
+
+    const mid = evalAt(midT);
+
+    // Tier (a): asymptote / non-finite midpoint divergence
+    if (!mid.valid) {
+      if (depth < maxDepth && budgetLeft > 2) {
+        subdivide(a, mid, depth + 1);
+        subdivide(mid, b, depth + 1);
+      } else {
+        pushBreak();
+      }
+      return;
+    }
+
+    const dAM = Math.hypot(mid.x - a.x, mid.y - a.y, mid.z - a.z);
+    const dMB = Math.hypot(b.x - mid.x, b.y - mid.y, b.z - mid.z);
+    const maxHalf = Math.max(dAM, dMB);
+    const minHalf = Math.min(dAM, dMB);
+
+    // Check Tier (a) branch-flipping divergence OR Tier (b) finite step jump
+    const isDivergentMid = dAB > 1e-12 && maxHalf > 2.2 * dAB && maxHalf > maxSpan * 0.05;
+    const isSpikeVsMedian =
+      medianSeedDist > 1e-12 && dAB > medianSeedDist * 4.5 && dAB > maxSpan * 1e-3;
+    const isAsymmetricStep =
+      maxHalf > maxSpan * 1e-3 && minHalf < 0.08 * maxHalf && maxHalf > medianSeedDist * 2.5;
+
+    if (isDivergentMid || isSpikeVsMedian || isAsymmetricStep) {
+      const refined = bisectJumpOrPole(a, b);
+      if (refined.isDiscontinuity) {
+        if (refined.left.valid && refined.left.t > a.t) {
+          pushSample(refined.left);
+        }
+        pushBreak();
+        if (refined.right.valid) {
+          pushSample(refined.right);
+        }
+        if (b.t > refined.right.t) {
+          pushSample(b);
+        }
+        return;
+      }
+      // Smooth fast curve (e.g. 40*cos(10*t)) — keep continuous and subdivide normally!
+      if (depth < maxDepth && budgetLeft > 2) {
+        subdivide(a, mid, depth + 1);
+        subdivide(mid, b, depth + 1);
+        return;
+      }
+      pushSample(mid);
+      pushSample(b);
+      return;
+    }
+
+    // Standard adaptive chord + bend-angle curvature check
+    const vx = b.x - a.x;
+    const vy = b.y - a.y;
+    const vz = b.z - a.z;
+    const abLenSq = vx * vx + vy * vy + vz * vz;
+
+    const wx = mid.x - a.x;
+    const wy = mid.y - a.y;
+    const wz = mid.z - a.z;
+    const cx = wy * vz - wz * vy;
+    const cy = wz * vx - wx * vz;
+    const cz = wx * vy - wy * vx;
+    const dPerp = abLenSq > 1e-24 ? Math.sqrt(cx * cx + cy * cy + cz * cz) / Math.sqrt(abLenSq) : dAM;
+
+    const ux = b.x - mid.x;
+    const uy = b.y - mid.y;
+    const uz = b.z - mid.z;
+    const len1Sq = wx * wx + wy * wy + wz * wz;
+    const len2Sq = ux * ux + uy * uy + uz * uz;
+    const dot = wx * ux + wy * uy + wz * uz;
+    const cosSq =
+      len1Sq > 1e-24 && len2Sq > 1e-24 ? (dot > 0 ? (dot * dot) / (len1Sq * len2Sq) : 0) : 1;
+
+    if (depth < maxDepth && budgetLeft > 2 && (dPerp > chordTol || cosSq < cosBendTolSq)) {
+      subdivide(a, mid, depth + 1);
+      subdivide(mid, b, depth + 1);
+    } else {
+      pushSample(mid);
+      pushSample(b);
+    }
+  };
+
+  if (seeds[0].valid) {
+    pushSample(seeds[0]);
+  }
+  for (let i = 0; i < nSeeds && budgetLeft > 0; i++) {
+    subdivide(seeds[i], seeds[i + 1], 0);
+  }
+
+  // Extract valid points for degenerate constant-curve & seam-closure checks
+  let firstValidIdx = -1;
+  let lastValidIdx = -1;
+  let finiteCount = 0;
+  for (let i = 0; i < rawSamples.length; i++) {
+    if (rawSamples[i] !== null) {
+      if (firstValidIdx === -1) firstValidIdx = i;
+      lastValidIdx = i;
+      finiteCount++;
+    }
+  }
+  if (firstValidIdx === -1) return emptyResult();
+
+  const firstS = rawSamples[firstValidIdx]!;
+  let maxDispFromFirst = 0;
+  for (let i = firstValidIdx + 1; i <= lastValidIdx; i++) {
+    const s = rawSamples[i];
+    if (!s) continue;
+    const d = Math.hypot(s.x - firstS.x, s.y - firstS.y, s.z - firstS.z);
+    if (d > maxDispFromFirst) maxDispFromFirst = d;
+  }
+
+  if (maxDispFromFirst <= maxSpan * 1e-6) {
+    if (!isPointInsideBounds3D(firstS.x, firstS.y, firstS.z, bounds, maxSpan * 1e-6)) {
+      return emptyResult();
+    }
+    return {
+      positions: new Float32Array([firstS.x - ox, firstS.y - oy, firstS.z - oz]),
+      paramValues: new Float32Array([firstS.t]),
+      tangents: new Float32Array([0, 0, 0]),
+      originOffset,
+      pointCount: 1,
+      breakCount: 0,
+      isDegeneratePoint: true,
+      seamClosed: false,
+    };
+  }
+
+  // Seam closure when loop endpoints meet within 1e-4 * maxSpan
+  let seamClosed = false;
+  const lastS = rawSamples[lastValidIdx]!;
+  if (
+    finiteCount >= 3 &&
+    firstValidIdx === 0 &&
+    lastValidIdx === rawSamples.length - 1
+  ) {
+    const endDist = Math.hypot(lastS.x - firstS.x, lastS.y - firstS.y, lastS.z - firstS.z);
+    if (endDist < maxSpan * 1e-4) {
+      rawSamples[lastValidIdx] = { ...lastS, x: firstS.x, y: firstS.y, z: firstS.z };
+      seamClosed = true;
+    }
+  }
+
+  // Clip every segment via Liang–Barsky in Float64, interpolate t & tangent, and write Float32 arrays
+  const posOut: number[] = [];
+  const tOut: number[] = [];
+  const tanOut: number[] = [];
+  let pointCount = 0;
+  let breakCount = 0;
+  let prevSample: CurveSample | null = null;
+  let prevTan: [number, number, number] = [0, 0, 0];
+  let outBroken = true;
+
+  const pushVertex = (
+    x: number,
+    y: number,
+    z: number,
+    tVal: number,
+    tx: number,
+    ty: number,
+    tz: number
+  ): void => {
+    if (pointCount >= maxPoints) return;
+    posOut.push(x - ox, y - oy, z - oz);
+    tOut.push(tVal);
+    tanOut.push(tx, ty, tz);
+    pointCount++;
+    outBroken = false;
+  };
+
+  const pushOutBreak = (): void => {
+    if (!outBroken) {
+      posOut.push(NaN, NaN, NaN);
+      tOut.push(NaN);
+      tanOut.push(NaN, NaN, NaN);
+      breakCount++;
+      outBroken = true;
+    }
+  };
+
+  for (let i = 0; i < rawSamples.length && pointCount < maxPoints; i++) {
+    const cur = rawSamples[i];
+    if (cur === null) {
+      pushOutBreak();
+      prevSample = null;
+      continue;
+    }
+    const curTan = computeTangent(cur.t, cur);
+    if (prevSample !== null) {
+      const clipped = clipSegment3DLiangBarsky(
+        prevSample.x,
+        prevSample.y,
+        prevSample.z,
+        cur.x,
+        cur.y,
+        cur.z,
+        bounds
+      );
+      if (!clipped) {
+        pushOutBreak();
+      } else {
+        if (outBroken) {
+          const entryT = prevSample.t + clipped.t0 * (cur.t - prevSample.t);
+          const entryTan: [number, number, number] = [
+            prevTan[0] + clipped.t0 * (curTan[0] - prevTan[0]),
+            prevTan[1] + clipped.t0 * (curTan[1] - prevTan[1]),
+            prevTan[2] + clipped.t0 * (curTan[2] - prevTan[2]),
+          ];
+          pushVertex(
+            clipped.ax,
+            clipped.ay,
+            clipped.az,
+            entryT,
+            entryTan[0],
+            entryTan[1],
+            entryTan[2]
+          );
+        }
+        const exitT = prevSample.t + clipped.t1 * (cur.t - prevSample.t);
+        const exitTan: [number, number, number] = [
+          prevTan[0] + clipped.t1 * (curTan[0] - prevTan[0]),
+          prevTan[1] + clipped.t1 * (curTan[1] - prevTan[1]),
+          prevTan[2] + clipped.t1 * (curTan[2] - prevTan[2]),
+        ];
+        pushVertex(
+          clipped.bx,
+          clipped.by,
+          clipped.bz,
+          exitT,
+          exitTan[0],
+          exitTan[1],
+          exitTan[2]
+        );
+        if (clipped.t1 < 1.0 - 1e-12) {
+          pushOutBreak();
+        }
+      }
+    }
+    prevSample = cur;
+    prevTan = curTan;
+  }
+
+  return {
+    positions: new Float32Array(posOut),
+    paramValues: new Float32Array(tOut),
+    tangents: new Float32Array(tanOut),
+    originOffset,
+    pointCount,
+    breakCount,
+    isDegeneratePoint: false,
+    seamClosed,
+  };
+}
+
 export function sampleParametricCurve3D(
   kx: CompiledMultivarKernel,
   ky: CompiledMultivarKernel,

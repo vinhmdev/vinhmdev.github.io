@@ -1523,30 +1523,46 @@ export function ExpressionSidebar({
                     <div class="grid grid-cols-[minmax(16px,auto)_1fr_1fr] items-center gap-1 font-mono text-[10px]">
                       <span class="font-bold text-neutral-500">{var0}</span>
                       <input
+                        key={`p0-min-${activeStyleExpr.id}-${curRangeU[0]}`}
                         type="number"
-                        step="0.5"
-                        value={Number(curRangeU[0].toFixed(2))}
-                        onChange={(e) => {
-                          const v = Number((e.target as HTMLInputElement).value);
-                          if (Number.isFinite(v)) {
+                        step="any"
+                        aria-label={`${var0} min`}
+                        aria-valuetext={String(curRangeU[0])}
+                        defaultValue={String(curRangeU[0])}
+                        onBlur={(e) => {
+                          const raw = (e.target as HTMLInputElement).value.trim();
+                          const v = Number(raw);
+                          if (raw && Number.isFinite(v) && v !== curRangeU[0]) {
+                            const nextMax = v > curRangeU[1] ? v : curRangeU[1];
                             storeState.updateExpressionStyle(activeStyleExpr.id, {
-                              paramRange: [v, Math.max(v + 0.1, curRangeU[1])],
+                              paramRange: [v, nextMax],
                             });
                           }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                         }}
                         class="w-full h-6 px-1 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
                       />
                       <input
+                        key={`p0-max-${activeStyleExpr.id}-${curRangeU[1]}`}
                         type="number"
-                        step="0.5"
-                        value={Number(curRangeU[1].toFixed(2))}
-                        onChange={(e) => {
-                          const v = Number((e.target as HTMLInputElement).value);
-                          if (Number.isFinite(v)) {
+                        step="any"
+                        aria-label={`${var0} max`}
+                        aria-valuetext={String(curRangeU[1])}
+                        defaultValue={String(curRangeU[1])}
+                        onBlur={(e) => {
+                          const raw = (e.target as HTMLInputElement).value.trim();
+                          const v = Number(raw);
+                          if (raw && Number.isFinite(v) && v !== curRangeU[1]) {
+                            const nextMin = v < curRangeU[0] ? v : curRangeU[0];
                             storeState.updateExpressionStyle(activeStyleExpr.id, {
-                              paramRange: [Math.min(curRangeU[0], v - 0.1), v],
+                              paramRange: [nextMin, v],
                             });
                           }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                         }}
                         class="w-full h-6 px-1 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
                       />
@@ -1555,30 +1571,46 @@ export function ExpressionSidebar({
                       <div class="grid grid-cols-[minmax(16px,auto)_1fr_1fr] items-center gap-1 font-mono text-[10px]">
                         <span class="font-bold text-neutral-500">{var1}</span>
                         <input
+                          key={`p1-min-${activeStyleExpr.id}-${curRangeV[0]}`}
                           type="number"
-                          step="0.5"
-                          value={Number(curRangeV[0].toFixed(2))}
-                          onChange={(e) => {
-                            const v = Number((e.target as HTMLInputElement).value);
-                            if (Number.isFinite(v)) {
+                          step="any"
+                          aria-label={`${var1} min`}
+                          aria-valuetext={String(curRangeV[0])}
+                          defaultValue={String(curRangeV[0])}
+                          onBlur={(e) => {
+                            const raw = (e.target as HTMLInputElement).value.trim();
+                            const v = Number(raw);
+                            if (raw && Number.isFinite(v) && v !== curRangeV[0]) {
+                              const nextMax = v > curRangeV[1] ? v : curRangeV[1];
                               storeState.updateExpressionStyle(activeStyleExpr.id, {
-                                paramRangeV: [v, Math.max(v + 0.1, curRangeV[1])],
+                                paramRangeV: [v, nextMax],
                               });
                             }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                           }}
                           class="w-full h-6 px-1 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
                         />
                         <input
+                          key={`p1-max-${activeStyleExpr.id}-${curRangeV[1]}`}
                           type="number"
-                          step="0.5"
-                          value={Number(curRangeV[1].toFixed(2))}
-                          onChange={(e) => {
-                            const v = Number((e.target as HTMLInputElement).value);
-                            if (Number.isFinite(v)) {
+                          step="any"
+                          aria-label={`${var1} max`}
+                          aria-valuetext={String(curRangeV[1])}
+                          defaultValue={String(curRangeV[1])}
+                          onBlur={(e) => {
+                            const raw = (e.target as HTMLInputElement).value.trim();
+                            const v = Number(raw);
+                            if (raw && Number.isFinite(v) && v !== curRangeV[1]) {
+                              const nextMin = v < curRangeV[0] ? v : curRangeV[0];
                               storeState.updateExpressionStyle(activeStyleExpr.id, {
-                                paramRangeV: [Math.min(curRangeV[0], v - 0.1), v],
+                                paramRangeV: [nextMin, v],
                               });
                             }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                           }}
                           class="w-full h-6 px-1 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
                         />
