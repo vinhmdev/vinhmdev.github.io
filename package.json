@@ -12,7 +12,8 @@
     "preview": "astro preview",
     "astro": "astro",
     "typecheck": "astro check",
-    "test": "vitest run"
+    "test": "vitest run src",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@astrojs/preact": "^6.1.1",
@@ -59,6 +60,7 @@
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.4",
+    "@playwright/test": "^1.66.1",
     "@types/three": "^0.187.0",
     "prettier": "^3.8.3",
     "prettier-plugin-astro": "^0.14.1",
