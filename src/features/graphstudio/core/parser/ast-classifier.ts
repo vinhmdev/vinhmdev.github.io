@@ -29,6 +29,7 @@ import {
   extractFunctionSignature,
   parseLatexToMathJson,
 } from './cortex-setup';
+import { validateAstComplexity } from '../calculus/jit-compiler';
 import { applyStabilityPass } from './stability-pass';
 
 const LOCKED_CONSTANTS = new Set(['ExponentialE', 'Pi', 'e', 'pi']);
@@ -838,6 +839,33 @@ export function classifyLatexExpression(
   const stabilizedExpr = applyStabilityPass(exprForStabilize, {
     unlockedSymbols: effectiveUnlocked,
   });
+
+  // Early AST node/depth complexity guard so adversarial inputs fail cleanly before diff/JIT
+  try {
+    validateAstComplexity(stabilizedExpr);
+    if (tupleComponents) {
+      for (const comp of tupleComponents) {
+        validateAstComplexity(comp);
+      }
+    }
+    if (domainCondition) {
+      validateAstComplexity(domainCondition);
+    }
+  } catch (err) {
+    return {
+      rawLatex,
+      valid: false,
+      errorMessage: err instanceof Error ? err.message : 'Expression exceeds complexity limit',
+      expr: parsed.expr,
+      stabilizedExpr,
+      symbols: [],
+      primaryVar: explicitIndepVars?.[0] ?? 'x',
+      isImplicitRelation,
+      signature: parsed.signature,
+      plotKind,
+      independentVars: explicitIndepVars ?? ['x'],
+    };
+  }
   const symbolMap = new Map<string, ClassifiedSymbol>();
   const protectedIndepVars = new Set<string>(explicitIndepVars ?? []);
 

@@ -34,12 +34,51 @@ export interface CompiledJet2Kernel {
   evalScalar: (x: number, params: Record<string, number>) => number;
 }
 
+export const MAX_AST_NODES = 1500;
+export const MAX_AST_DEPTH = 48;
+
+export function validateAstComplexity(
+  ast: MathJsonExpr,
+  limits: { maxNodes?: number; maxDepth?: number } = {}
+): { nodeCount: number; maxDepth: number } {
+  const maxNodes = limits.maxNodes ?? MAX_AST_NODES;
+  const maxDepth = limits.maxDepth ?? MAX_AST_DEPTH;
+  let nodeCount = 0;
+  let observedMaxDepth = 0;
+
+  const stack: Array<{ node: MathJsonExpr; depth: number }> = [{ node: ast, depth: 1 }];
+  while (stack.length > 0) {
+    const { node, depth } = stack.pop()!;
+    nodeCount++;
+    if (nodeCount > maxNodes) {
+      throw new Error(
+        `Expression exceeds maximum complexity limit (${maxNodes} AST nodes)`
+      );
+    }
+    if (depth > observedMaxDepth) observedMaxDepth = depth;
+    if (depth > maxDepth) {
+      throw new Error(
+        `Expression exceeds maximum nesting depth limit (${maxDepth})`
+      );
+    }
+    if (Array.isArray(node)) {
+      for (let i = 1; i < node.length; i++) {
+        stack.push({ node: node[i], depth: depth + 1 });
+      }
+    }
+  }
+
+  return { nodeCount, maxDepth: observedMaxDepth };
+}
+
 export function compileJet2Kernel(
   rawAst: MathJsonExpr,
   indepVar = 'x',
   stabilityOptions?: StabilityPassOptions
 ): CompiledJet2Kernel {
+  validateAstComplexity(rawAst);
   const ast = applyStabilityPass(rawAst, stabilityOptions);
+  validateAstComplexity(ast);
 
   // Common Subexpression Elimination (CSE) table
   const cseMap = new Map<string, number>();
@@ -1062,7 +1101,9 @@ export function compileMultivarKernel(
   vars: readonly string[],
   stabilityOptions?: StabilityPassOptions
 ): CompiledMultivarKernel {
+  validateAstComplexity(rawAst);
   const ast = applyStabilityPass(rawAst, stabilityOptions);
+  validateAstComplexity(ast);
   const varIndexMap = new Map<string, number>();
   for (let i = 0; i < vars.length; i++) {
     varIndexMap.set(vars[i], i);

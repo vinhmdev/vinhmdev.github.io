@@ -896,15 +896,18 @@ export function ExpressionSidebar({
                           type="button"
                           onClick={() => setEditingExprId(expr.id)}
                           title="Click to edit raw LaTeX / mathematical formula"
-                          class="group w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-neutral-200 dark:border-neutral-800 hover:border-orange-500/60 bg-neutral-50/70 dark:bg-neutral-950/70 text-left min-w-0 overflow-hidden transition-colors cursor-text"
+                          class="group w-full max-w-full flex items-center justify-between gap-1.5 px-2 sm:px-2.5 py-1.5 rounded border border-neutral-200 dark:border-neutral-800 hover:border-orange-500/60 bg-neutral-50/70 dark:bg-neutral-950/70 text-left min-w-0 overflow-hidden transition-colors cursor-text"
                         >
                           <span
-                            class="gs-katex-line min-w-0 flex-1 text-xs text-neutral-900 dark:text-neutral-100"
+                            class="gs-katex-line block w-0 min-w-0 flex-1 text-xs text-neutral-900 dark:text-neutral-100"
                             dangerouslySetInnerHTML={{
                               __html: renderLatexPreview(formatExpressionForKatex(expr.latex)),
                             }}
                           />
-                          <span class="shrink-0 text-[10px] font-mono text-neutral-400 opacity-0 group-hover:opacity-100 transition-opacity">
+                          <span
+                            data-testid="expr-edit-latex-btn"
+                            class="shrink-0 text-[10px] font-mono text-neutral-500 dark:text-neutral-400 opacity-85 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity"
+                          >
                             ✎ LaTeX
                           </span>
                         </button>

@@ -319,7 +319,7 @@
   "math3d_proj_persp": "Phối cảnh",
   "math3d_proj_ortho": "Trực giao",
   "math3d_probe_btn": "Dò tiếp diện",
-  "math3d_probe_hint": "Bấm lên mặt cong để xem tọa độ & mặt phẳng tiếp tuyến",
+  "math3d_probe_hint": "Bấm lên mặt cong, đường cong, điểm hoặc vector để dò tọa độ",
   "math3d_show_axes": "Trục tọa độ & Nhãn",
   "math3d_show_box": "Khung hộp 3D",
   "math3d_show_grid": "Lưới tọa độ (XY & XZ)",
@@ -341,5 +341,8 @@
   "math3d_partial_deriv_tooltip": "Bật/tắt đạo hàm riêng ∂z/∂x, ∂z/∂y",
   "math3d_aspect_label": "Tỉ lệ trục 3D",
   "math3d_aspect_equal": "Tỉ lệ thực",
-  "math3d_aspect_box_fit": "Vừa khung"
+  "math3d_aspect_box_fit": "Vừa khung",
+  "math3d_autofit_btn": "Tự căn khung 3D",
+  "math3d_autofit_tooltip": "Tự căn miền hộp 3D theo bách phân vị 5%–95% (chống nhiễu tiệm cận)",
+  "share_stateless_over_budget_warn": "URL này dài {n} ký tự, vượt giới hạn 2.000 ký tự nên thanh địa chỉ không tự cập nhật. Hãy dùng Link mã hóa E2EE hoặc tải tệp .json."
 }

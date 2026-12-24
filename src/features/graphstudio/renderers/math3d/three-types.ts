@@ -202,3 +202,88 @@ export interface Math3DEngineController {
   renderNow(): void;
   dispose(): void;
 }
+
+function percentileSorted(sorted: number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  if (sorted.length === 1) return sorted[0];
+  const idx = Math.min(Math.max(p, 0), 1) * (sorted.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  const frac = idx - lo;
+  return sorted[lo] * (1 - frac) + sorted[hi] * frac;
+}
+
+/**
+ * Outlier-resistant 3D bounding-box auto-fit using 5%–95% percentiles across all visible
+ * geometry packets (immune to asymptote spikes like `1/t` or `tan(t)`).
+ */
+export function computeAutoFitBounds3D(packets: Math3DRenderPacket[]): Viewport3DBounds | null {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const zs: number[] = [];
+
+  const MAX_SAMPLES_PER_PACKET = 1024;
+
+  const pushSample = (x: number, y: number, z: number): void => {
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+      xs.push(x);
+      ys.push(y);
+      zs.push(z);
+    }
+  };
+
+  for (const pkt of packets) {
+    if (!pkt.visible) continue;
+    if (pkt.kind === 'curve' || pkt.kind === 'surface') {
+      const ox = pkt.originOffset?.[0] ?? 0;
+      const oy = pkt.originOffset?.[1] ?? 0;
+      const oz = pkt.originOffset?.[2] ?? 0;
+      const vertCount = Math.floor(pkt.positions.length / 3);
+      if (vertCount === 0) continue;
+      const stride = Math.max(1, Math.floor(vertCount / MAX_SAMPLES_PER_PACKET));
+      for (let i = 0; i < vertCount; i += stride) {
+        const i3 = i * 3;
+        pushSample(
+          pkt.positions[i3] + ox,
+          pkt.positions[i3 + 1] + oy,
+          pkt.positions[i3 + 2] + oz
+        );
+      }
+    } else if (pkt.kind === 'point') {
+      pushSample(pkt.position[0], pkt.position[1], pkt.position[2]);
+    } else if (pkt.kind === 'vector') {
+      pushSample(pkt.origin[0], pkt.origin[1], pkt.origin[2]);
+      pushSample(
+        pkt.origin[0] + pkt.direction[0],
+        pkt.origin[1] + pkt.direction[1],
+        pkt.origin[2] + pkt.direction[2]
+      );
+    }
+  }
+
+  if (xs.length === 0) return null;
+
+  xs.sort((a, b) => a - b);
+  ys.sort((a, b) => a - b);
+  zs.sort((a, b) => a - b);
+
+  const axisRange = (arr: number[]): [number, number] => {
+    let lo = percentileSorted(arr, 0.05);
+    let hi = percentileSorted(arr, 0.95);
+    const span = hi - lo;
+    if (span <= 1e-12) {
+      const half = Math.max(Math.abs(lo) * 0.2, 1.0);
+      return [lo - half, hi + half];
+    }
+    const pad = span * 0.15;
+    lo -= pad;
+    hi += pad;
+    return [lo, hi];
+  };
+
+  const [xMin, xMax] = axisRange(xs);
+  const [yMin, yMax] = axisRange(ys);
+  const [zMin, zMax] = axisRange(zs);
+  return { xMin, xMax, yMin, yMax, zMin, zMax };
+}

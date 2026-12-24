@@ -17,7 +17,10 @@ import {
 } from '../state/firebase-gallery-store';
 import { downloadStateJsonFile } from '../state/local-persistence';
 import type { GraphStoreState } from '../state/store';
-import { encodeStateToUrlHashSync } from '../state/url-codec';
+import {
+  encodeStateToUrlHashSync,
+  MAX_STATELESS_URL_CHARS,
+} from '../state/url-codec';
 import { getPlottableExpressions } from '../state/expression-kind';
 import { t } from '../scripts/i18n-client';
 import { IconClose } from './icons';
@@ -51,6 +54,9 @@ export function SharePublishModal({
     typeof location !== 'undefined'
       ? `${location.origin}${location.pathname}${statelessHash}`
       : `/graphstudio/${statelessHash}`;
+  const isStatelessOverBudget =
+    statelessHash.length > MAX_STATELESS_URL_CHARS ||
+    statelessFullUrl.length > MAX_STATELESS_URL_CHARS;
 
   const handleCreateE2eeLink = async (): Promise<void> => {
     if (!isFirebaseConfigured) {
@@ -307,6 +313,19 @@ export function SharePublishModal({
               <p class="text-neutral-500">
                 {t('share_stateless_desc').replace('{n}', String(statelessHash.length))}
               </p>
+              {isStatelessOverBudget && (
+                <div
+                  role="alert"
+                  data-testid="share-url-length-warning"
+                  class="px-2.5 py-2 rounded-lg border border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-200 text-[11px] font-medium leading-snug"
+                >
+                  ⚠{' '}
+                  {t('share_stateless_over_budget_warn').replace(
+                    '{n}',
+                    String(Math.max(statelessHash.length, statelessFullUrl.length))
+                  )}
+                </div>
+              )}
               <div class="flex items-center gap-2">
                 <input
                   type="text"

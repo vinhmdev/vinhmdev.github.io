@@ -177,6 +177,11 @@ export function Math3DViewport({
     }
   }, [graph.camera3D, projection]);
 
+  // Sync latest compute time to read-only debug hook
+  useEffect(() => {
+    engineRef.current?.setLastComputeMs?.(storeState.computeDurationMs);
+  }, [storeState.computeDurationMs]);
+
   // Sync resize
   useEffect(() => {
     engineRef.current?.resize(width, height, dpr);
@@ -289,9 +294,12 @@ export function Math3DViewport({
         {topRightSlot}
       </div>
 
-      {/* Bottom-Right Surface Probe & Tangent Plane HUD */}
+      {/* Bottom-Right Surface / Curve / Point / Vector Probe HUD */}
       {showProbe && (
-        <div class="absolute bottom-2.5 right-2.5 z-20 max-w-[260px] rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-neutral-900/95 shadow-lg px-2.5 py-2 text-[11px] pointer-events-auto">
+        <div
+          data-testid="math3d-probe-hud"
+          class="absolute bottom-2.5 right-2.5 z-20 max-w-[280px] rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-neutral-900/95 shadow-lg px-2.5 py-2 text-[11px] pointer-events-auto"
+        >
           {math3DProbe ? (
             <div class="flex flex-col gap-1 font-mono">
               <div class="flex items-center justify-between gap-2">
@@ -300,7 +308,7 @@ export function Math3DViewport({
                     class="w-2 h-2 rounded-full shrink-0"
                     style={{ backgroundColor: math3DProbe.color }}
                   />
-                  <span class="truncate">{math3DProbe.label || 'Surface'}</span>
+                  <span class="truncate">{math3DProbe.label || 'Object'}</span>
                 </span>
                 <button
                   type="button"
@@ -315,14 +323,42 @@ export function Math3DViewport({
                 P = ({math3DProbe.x.toFixed(2)}, {math3DProbe.y.toFixed(2)},{' '}
                 {math3DProbe.z.toFixed(2)})
               </div>
-              <div class="text-neutral-500 dark:text-neutral-400 text-[10px]">
-                n̂ = ({math3DProbe.nx.toFixed(2)}, {math3DProbe.ny.toFixed(2)},{' '}
-                {math3DProbe.nz.toFixed(2)})
-              </div>
-              {math3DProbe.dzdx !== undefined && math3DProbe.dzdy !== undefined && (
+              {math3DProbe.targetKind === 'curve' ? (
+                <>
+                  {math3DProbe.paramT !== undefined && (
+                    <div class="text-neutral-500 dark:text-neutral-400 text-[10px]">
+                      t = {math3DProbe.paramT.toFixed(3)}
+                    </div>
+                  )}
+                  {math3DProbe.tangent && (
+                    <div class="text-orange-600 dark:text-orange-400 text-[10px] font-semibold">
+                      r&apos;(t) = ({math3DProbe.tangent[0].toFixed(2)},{' '}
+                      {math3DProbe.tangent[1].toFixed(2)},{' '}
+                      {math3DProbe.tangent[2].toFixed(2)})
+                    </div>
+                  )}
+                  {math3DProbe.speed !== undefined && (
+                    <div class="text-neutral-600 dark:text-neutral-300 text-[10px]">
+                      |r&apos;(t)| = {math3DProbe.speed.toFixed(3)}
+                    </div>
+                  )}
+                </>
+              ) : math3DProbe.targetKind === 'vector' ? (
                 <div class="text-orange-600 dark:text-orange-400 text-[10px] font-semibold">
-                  ∂z/∂x = {math3DProbe.dzdx.toFixed(3)} · ∂z/∂y = {math3DProbe.dzdy.toFixed(3)}
+                  |v| = {(math3DProbe.speed ?? 0).toFixed(3)}
                 </div>
+              ) : math3DProbe.targetKind === 'point' ? null : (
+                <>
+                  <div class="text-neutral-500 dark:text-neutral-400 text-[10px]">
+                    n̂ = ({math3DProbe.nx.toFixed(2)}, {math3DProbe.ny.toFixed(2)},{' '}
+                    {math3DProbe.nz.toFixed(2)})
+                  </div>
+                  {math3DProbe.dzdx !== undefined && math3DProbe.dzdy !== undefined && (
+                    <div class="text-orange-600 dark:text-orange-400 text-[10px] font-semibold">
+                      ∂z/∂x = {math3DProbe.dzdx.toFixed(3)} · ∂z/∂y = {math3DProbe.dzdy.toFixed(3)}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           ) : (

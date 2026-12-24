@@ -11,6 +11,22 @@ import type { MathJsonExpr } from '../../types/math';
 
 /** Upper bound on unrolled terms; keeps the generated JIT kernel small. */
 export const MAX_BIG_OPERATOR_TERMS = 64;
+const MAX_BIG_OPERATOR_ABS_BOUND = 10_000;
+const MAX_BIG_OPERATOR_EXPANDED_NODES = 1500;
+
+function countAstNodesCapped(node: MathJsonExpr, limit: number): number {
+  let count = 0;
+  const stack: MathJsonExpr[] = [node];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    count++;
+    if (count > limit) return count;
+    if (Array.isArray(cur)) {
+      for (let i = 1; i < cur.length; i++) stack.push(cur[i]);
+    }
+  }
+  return count;
+}
 
 const BIG_OPERATORS: Record<string, string> = {
   '\\sum': 'Sum',
@@ -191,6 +207,11 @@ export function expandBigOperatorCall(name: string, args: MathJsonExpr[]): MathJ
   }
   const lo = readIntegerBound(lowerNode, 'lower');
   const hi = readIntegerBound(upperNode, 'upper');
+  if (Math.abs(lo) > MAX_BIG_OPERATOR_ABS_BOUND || Math.abs(hi) > MAX_BIG_OPERATOR_ABS_BOUND) {
+    throw new Error(
+      `${label} bounds [${lo}, ${hi}] exceed safe limit (±${MAX_BIG_OPERATOR_ABS_BOUND})`
+    );
+  }
   const count = hi - lo + 1;
   if (count > MAX_BIG_OPERATOR_TERMS) {
     throw new Error(
@@ -198,6 +219,13 @@ export function expandBigOperatorCall(name: string, args: MathJsonExpr[]): MathJ
     );
   }
   if (count <= 0) return isSum ? 0 : 1;
+
+  const bodyNodes = countAstNodesCapped(body, MAX_BIG_OPERATOR_EXPANDED_NODES);
+  if (count * bodyNodes > MAX_BIG_OPERATOR_EXPANDED_NODES) {
+    throw new Error(
+      `${label} expansion exceeds maximum complexity limit (${MAX_BIG_OPERATOR_EXPANDED_NODES} AST nodes)`
+    );
+  }
 
   // Fold into a left-nested binary tree: Add / Multiply are strictly binary in the JIT and in
   // symbolic differentiation.

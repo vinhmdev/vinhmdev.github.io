@@ -48,7 +48,11 @@ import type {
   WhiteboardTool,
 } from '../types/state';
 import { t } from '../scripts/i18n-client';
-import { DEFAULT_VIEWPORT_3D } from '../renderers/math3d/three-types';
+import {
+  computeAutoFitBounds3D,
+  computeCameraPreset,
+  DEFAULT_VIEWPORT_3D,
+} from '../renderers/math3d/three-types';
 import { Math3DViewport } from './Math3DViewport';
 import {
   IconCursor,
@@ -800,6 +804,24 @@ export function DualViewportPanel({
                   );
                 })}
               </div>
+              <button
+                type="button"
+                data-testid="math3d-autofit-btn"
+                title={t('math3d_autofit_tooltip')}
+                onClick={() => {
+                  const fitted = computeAutoFitBounds3D(storeState.math3DPackets);
+                  if (!fitted) return;
+                  storeState.setViewport3D(fitted);
+                  const cam = computeCameraPreset('iso', fitted);
+                  storeState.setCamera3D({
+                    ...cam,
+                    projection: graph.camera3D?.projection ?? 'perspective',
+                  });
+                }}
+                class="mt-1 h-6 w-full rounded border border-orange-500/40 bg-orange-500/10 hover:bg-orange-500/20 text-orange-700 dark:text-orange-300 font-semibold text-[10px] transition-colors"
+              >
+                {t('math3d_autofit_btn')}
+              </button>
             </div>
           </div>
         )}
