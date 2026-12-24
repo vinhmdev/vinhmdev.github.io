@@ -236,6 +236,32 @@ function rhsReferencesFunction(rawLatex: string, targetFnLower: string): boolean
   return re.test(rhs);
 }
 
+export function isTupleValuedDefinition(rawLatex: string): boolean {
+  const eqIdx = rawLatex.indexOf('=');
+  if (eqIdx < 0) return false;
+  let rhs = rawLatex.slice(eqIdx + 1).trim();
+  // Strip optional trailing domain restriction `{...}` or `\{...\}`
+  rhs = rhs.replace(/\\?\{[^{}]*\\?\}\s*$/, '').trim();
+  rhs = rhs.replace(/^\\left\s*/, '').replace(/\\right\s*([)\]>]|\\rangle)$/, '$1');
+  if (rhs.startsWith('\\langle') && rhs.endsWith('\\rangle')) {
+    rhs = `<${rhs.slice(7, -7)}>`;
+  }
+  const open = rhs[0];
+  const close = rhs[rhs.length - 1];
+  if (!((open === '(' && close === ')') || (open === '<' && close === '>'))) {
+    return false;
+  }
+  let depth = 0;
+  let commas = 0;
+  for (let i = 1; i < rhs.length - 1; i++) {
+    const ch = rhs[i];
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) commas++;
+  }
+  return commas >= 1;
+}
+
 /**
  * Builds a UserFunctionRegistry from enabled Function Library entries
  * followed by any formal function definitions (`fn(p1, p2, ...) = body`) in expressions.
@@ -282,6 +308,8 @@ export function buildUserFunctionRegistry(
 
     for (const item of expressions) {
       if (!item.latex || !item.latex.trim()) continue;
+      // 3D parametric curves r(t)=(...) / surfaces S(u,v)=(...) are not scalar callable functions
+      if (isTupleValuedDefinition(item.latex)) continue;
       const sigCheck = extractFunctionSignature(item.latex);
       if (!sigCheck || sigCheck.formalParams.length === 0) continue;
       candidates.push({
@@ -397,6 +425,27 @@ const DEFAULT_POSITIVE_SCALAR_SYMBOLS = new Set([
 const CANONICAL_CURVE_PARAMS = new Set(['t', 's', 'u', 'theta']);
 
 const DOMAIN_CMP_HEADS = new Set(['Less', 'LessEqual', 'Greater', 'GreaterEqual']);
+
+/**
+ * Parses a numeric literal or constant math expression (e.g. `-4\pi`, `2*pi`, `\pi/2`, `sqrt(2)`)
+ * into a finite Float64 value, returning `null` if invalid or non-constant.
+ */
+export function parseNumericOrConstExpr(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  const normalized = trimmed
+    .replace(/(?<!\\)\bpi\b/gi, '\\pi')
+    .replace(/π/g, '\\pi')
+    .replace(/−/g, '-');
+  const parsed = parseLatexToMathJson(normalized);
+  if (!parsed.valid) return null;
+  const val = evalConstantMathJson(parsed.expr);
+  return val !== null && Number.isFinite(val) ? val : null;
+}
 
 function evalConstantMathJson(node: MathJsonExpr): number | null {
   if (typeof node === 'number') return Number.isFinite(node) ? node : null;

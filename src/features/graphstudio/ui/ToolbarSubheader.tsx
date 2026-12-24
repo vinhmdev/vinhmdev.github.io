@@ -8,8 +8,8 @@ import type { JSX } from 'preact';
 import { createPortal } from 'preact/compat';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
-  loadStateFromLocalStorage,
-  saveStateToLocalStorage,
+  loadManualSnapshotFromLocalStorage,
+  saveManualSnapshotToLocalStorage,
 } from '../state/local-persistence';
 import type { GraphStoreState } from '../state/store';
 import { migrateSchemaToV2 } from '../state/url-codec';
@@ -66,16 +66,16 @@ export function ToolbarSubheader({
     return () => mql.removeEventListener('change', onChange);
   }, []);
 
-  const hasLocalSave = toolsMenuOpen ? loadStateFromLocalStorage() !== null : false;
+  const hasLocalSave = toolsMenuOpen ? loadManualSnapshotFromLocalStorage() !== null : false;
 
   const handleSaveLocal = (): void => {
-    const ok = saveStateToLocalStorage(graph);
+    const ok = saveManualSnapshotToLocalStorage(graph);
     onToast(ok ? t('status_saved') : 'Failed to save to localStorage');
     setToolsMenuOpen(false);
   };
 
   const handleRestoreLocal = (): void => {
-    const saved = loadStateFromLocalStorage();
+    const saved = loadManualSnapshotFromLocalStorage();
     if (!saved) return;
     storeState.setSessionMode('local_url', null);
     storeState.loadFullState(migrateSchemaToV2(saved, graph), true);

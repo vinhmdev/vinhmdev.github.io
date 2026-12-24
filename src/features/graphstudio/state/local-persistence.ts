@@ -6,31 +6,25 @@
 import type { GraphStateV2 } from '../types/state';
 
 export const STORAGE_KEY_V2 = 'graphstudio_state_v2';
+export const MANUAL_SAVE_STORAGE_KEY_V2 = 'graphstudio_manual_save_v2';
 
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function saveStateToLocalStorage(state: GraphStateV2): boolean {
+function writeSnapshot(key: string, state: GraphStateV2): boolean {
   try {
     if (typeof localStorage === 'undefined') return false;
     const serialized = JSON.stringify(state);
-    localStorage.setItem(STORAGE_KEY_V2, serialized);
+    localStorage.setItem(key, serialized);
     return true;
   } catch {
     return false;
   }
 }
 
-export function scheduleAutoSave(state: GraphStateV2, delayMs = 500): void {
-  if (autoSaveTimer) clearTimeout(autoSaveTimer);
-  autoSaveTimer = setTimeout(() => {
-    saveStateToLocalStorage(state);
-  }, delayMs);
-}
-
-export function loadStateFromLocalStorage(): GraphStateV2 | null {
+function readSnapshot(key: string): GraphStateV2 | null {
   try {
     if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(STORAGE_KEY_V2);
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<GraphStateV2>;
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.expressions)) {
@@ -42,14 +36,50 @@ export function loadStateFromLocalStorage(): GraphStateV2 | null {
   }
 }
 
-export function clearStateFromLocalStorage(): boolean {
+function removeSnapshot(key: string): boolean {
   try {
     if (typeof localStorage === 'undefined') return false;
-    localStorage.removeItem(STORAGE_KEY_V2);
+    localStorage.removeItem(key);
     return true;
   } catch {
     return false;
   }
+}
+
+export function saveStateToLocalStorage(state: GraphStateV2): boolean {
+  return writeSnapshot(STORAGE_KEY_V2, state);
+}
+
+export function scheduleAutoSave(state: GraphStateV2, delayMs = 500): void {
+  if (autoSaveTimer) clearTimeout(autoSaveTimer);
+  autoSaveTimer = setTimeout(() => {
+    saveStateToLocalStorage(state);
+  }, delayMs);
+}
+
+export function loadStateFromLocalStorage(): GraphStateV2 | null {
+  return readSnapshot(STORAGE_KEY_V2);
+}
+
+export function clearStateFromLocalStorage(): boolean {
+  return removeSnapshot(STORAGE_KEY_V2);
+}
+
+/**
+ * Dedicated manual browser save slot (`MANUAL_SAVE_STORAGE_KEY_V2`), isolated
+ * from 500ms auto-save so clean reloads or `New blank graph` never overwrite
+ * explicit user snapshots.
+ */
+export function saveManualSnapshotToLocalStorage(state: GraphStateV2): boolean {
+  return writeSnapshot(MANUAL_SAVE_STORAGE_KEY_V2, state);
+}
+
+export function loadManualSnapshotFromLocalStorage(): GraphStateV2 | null {
+  return readSnapshot(MANUAL_SAVE_STORAGE_KEY_V2);
+}
+
+export function clearManualSnapshotFromLocalStorage(): boolean {
+  return removeSnapshot(MANUAL_SAVE_STORAGE_KEY_V2);
 }
 
 export function exportStateAsJsonString(state: GraphStateV2): string {

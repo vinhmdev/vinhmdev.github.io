@@ -26,6 +26,7 @@ import type {
 import { buildAxesAndBoxGroup, createTextSprite, disposeObjectTree } from './axes-box';
 import { createSurfaceShaderMaterial } from './surface-shader';
 import {
+  cleanLatexSymbolForCanvas,
   computeCameraPreset,
   createSceneTransform,
   DEFAULT_CAMERA_3D,
@@ -225,13 +226,14 @@ export function createMath3DEngine(
   let activeCamera: THREE.PerspectiveCamera | THREE.OrthographicCamera =
     projectionMode === 'orthographic' ? orthoCam : perspCam;
 
-  let controls = createControls(activeCamera);
-  controls.target.set(initTarget[0], initTarget[1], initTarget[2]);
-  controls.update();
+  let needsRender = true;
+  let rafId = 0;
+  let controlsReady = false;
 
-  const syncCameraPlanes = (): void => {
+  function syncCameraPlanes(): void {
+    if (!controlsReady) return;
     const dist = Math.max(activeCamera.position.distanceTo(controls.target), sceneSpan * 0.05);
-    const nextNear = Math.max(dist * 0.002, 0.001);
+    const nextNear = Math.max(dist * 0.001, 0.0005);
     const nextFar = Math.max(dist + sceneSpan * 25, 400);
     if (
       Math.abs(perspCam.near - nextNear) > nextNear * 0.05 ||
@@ -247,7 +249,12 @@ export function createMath3DEngine(
       orthoCam.far = oHalf;
       orthoCam.updateProjectionMatrix();
     }
-  };
+  }
+
+  let controls = createControls(activeCamera);
+  controlsReady = true;
+  controls.target.set(initTarget[0], initTarget[1], initTarget[2]);
+  controls.update();
   syncCameraPlanes();
 
   let axesGroup: THREE.Group | null = null;
@@ -267,8 +274,6 @@ export function createMath3DEngine(
   (raycaster.params as THREE.RaycasterParameters & { Line2?: { threshold: number } }).Line2 = {
     threshold: 14,
   };
-  let needsRender = true;
-  let rafId = 0;
 
   const debugHook: GSDebugInfo = {
     get memory() {
@@ -320,7 +325,7 @@ export function createMath3DEngine(
     ctrl.zoomSpeed = 0.95;
     ctrl.minPolarAngle = 0.01;
     ctrl.maxPolarAngle = Math.PI - 0.01;
-    ctrl.minDistance = sceneSpan * 0.02;
+    ctrl.minDistance = sceneSpan * 0.05;
     ctrl.maxDistance = sceneSpan * 30;
     ctrl.addEventListener('change', () => {
       syncCameraPlanes();
@@ -685,6 +690,8 @@ export function createMath3DEngine(
           });
           const line = new Line2(geo, mat);
           line.renderOrder = 3;
+          // Prevent bounding-sphere culling when camera zooms inside a helix or close to origin
+          line.frustumCulled = false;
           if (isDashed) {
             line.computeLineDistances();
           }
@@ -719,10 +726,11 @@ export function createMath3DEngine(
       const sphere = new THREE.Mesh(sphereGeo, sphereMat);
       sphere.position.set(tp[0], tp[1], tp[2]);
       sphere.renderOrder = 3;
+      const cleanPtLabel = pkt.label ? cleanLatexSymbolForCanvas(pkt.label) : undefined;
       const ptMeta: PointHitMeta = {
         targetKind: 'point',
         exprId: pkt.exprId,
-        label: pkt.label,
+        label: cleanPtLabel,
         color: pkt.color,
         position: [...pkt.position],
       };
@@ -730,8 +738,8 @@ export function createMath3DEngine(
       entryGroup.add(sphere);
       targets.push(sphere);
 
-      if (pkt.label) {
-        const lbl = createTextSprite(pkt.label, pkt.color || '#f97316', 30, sceneSpan * 0.042);
+      if (cleanPtLabel) {
+        const lbl = createTextSprite(cleanPtLabel, pkt.color || '#f97316', 30, sceneSpan * 0.042);
         lbl.position.set(tp[0], tp[1] + sceneSpan * 0.045, tp[2]);
         entryGroup.add(lbl);
       }
@@ -754,10 +762,11 @@ export function createMath3DEngine(
         const headRad = headLen * 0.36;
         const shaftLen = Math.max(totalLen - headLen, 1e-4);
         const shaftRad = Math.max(sceneSpan * 0.006, 0.025);
+        const cleanVecLabel = pkt.label ? cleanLatexSymbolForCanvas(pkt.label) : undefined;
         const vMeta: VectorHitMeta = {
           targetKind: 'vector',
           exprId: pkt.exprId,
-          label: pkt.label,
+          label: cleanVecLabel,
           color: pkt.color,
           origin: [...pkt.origin],
           direction: [...pkt.direction],
@@ -783,8 +792,8 @@ export function createMath3DEngine(
         entryGroup.add(cone);
         targets.push(cone);
 
-        if (pkt.label) {
-          const lbl = createTextSprite(pkt.label, pkt.color || '#f97316', 30, sceneSpan * 0.042);
+        if (cleanVecLabel) {
+          const lbl = createTextSprite(cleanVecLabel, pkt.color || '#f97316', 30, sceneSpan * 0.042);
           lbl.position.copy(tipVec).addScaledVector(dirNorm, sceneSpan * 0.04);
           entryGroup.add(lbl);
         }

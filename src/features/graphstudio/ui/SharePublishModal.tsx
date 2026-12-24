@@ -30,16 +30,18 @@ const docHistoryStore = createDocStore('graphstudio:docs');
 interface ShareModalProps {
   storeState: GraphStoreState;
   onToast: (msg: string) => void;
+  initialTab?: 'e2ee' | 'gallery' | 'stateless';
 }
 
 export function SharePublishModal({
   storeState,
   onToast,
+  initialTab = 'e2ee',
 }: ShareModalProps): JSX.Element | null {
   if (!storeState.shareModalOpen) return null;
 
   const { graph } = storeState;
-  const [activeTab, setActiveTab] = useState<'e2ee' | 'gallery' | 'stateless'>('e2ee');
+  const [activeTab, setActiveTab] = useState<'e2ee' | 'gallery' | 'stateless'>(initialTab);
   const [e2eeMode, setE2eeMode] = useState<PasteMode>('editable');
   const [ttlDays, setTtlDays] = useState(30);
   const [title, setTitle] = useState(graph.title || 'Interactive Math Graph');

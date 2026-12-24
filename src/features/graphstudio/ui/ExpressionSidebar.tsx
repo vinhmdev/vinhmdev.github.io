@@ -16,6 +16,8 @@ import {
 import {
   buildUserFunctionRegistry,
   classifyLatexExpression,
+  isTupleValuedDefinition,
+  parseNumericOrConstExpr,
 } from '../core/parser/ast-classifier';
 import {
   DEFAULT_FUNCTION_LIBRARY,
@@ -136,6 +138,7 @@ export function ExpressionSidebar({
   const [desktopMathBarOpen, setDesktopMathBarOpen] = useState<boolean>(false);
   const [isTouchOrCompact, setIsTouchOrCompact] = useState<boolean>(false);
   const [importDraft, setImportDraft] = useState<LatexImportDraft | null>(null);
+  const [paramRangeError, setParamRangeError] = useState<string | null>(null);
 
   const editInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const styleBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -169,6 +172,7 @@ export function ExpressionSidebar({
   const sidebarDefinedFnNames = useMemo(() => {
     const names = new Set<string>();
     for (const item of plottableExprs) {
+      if (isTupleValuedDefinition(item.latex)) continue;
       const sig = extractFunctionSignature(item.latex);
       if (sig && sig.formalParams.length > 0) {
         names.add(sig.name.toLowerCase());
@@ -185,6 +189,8 @@ export function ExpressionSidebar({
   const shadowedExprIds = useMemo(() => {
     const byLowerName = new Map<string, string[]>();
     for (const item of plottableExprs) {
+      // Tuple-valued 3D curves r(t)=(...) / surfaces S(u,v)=(...) are not callable scalar functions
+      if (isTupleValuedDefinition(item.latex)) continue;
       const sig = extractFunctionSignature(item.latex);
       if (!sig || sig.formalParams.length === 0) continue;
       const lower = sig.name.toLowerCase();
@@ -220,6 +226,7 @@ export function ExpressionSidebar({
     setOpenMoreMenuExprId(null);
     setShowQuickPresets(false);
     setAddMenuOpen(false);
+    setParamRangeError(null);
   };
 
   // Sortable lists for Expressions (Plot + Note) and Parameter Sliders
@@ -916,7 +923,11 @@ export function ExpressionSidebar({
                       {/* Reusable Function Signature Pill (+ Last-Row-Wins Shadowed Badge) */}
                       {classified.valid &&
                         classified.signature &&
-                        classified.signature.formalParams.length > 0 && (
+                        classified.signature.formalParams.length > 0 &&
+                        plotKind !== 'parametric_curve_3d' &&
+                        plotKind !== 'parametric_surface_3d' &&
+                        plotKind !== 'point_3d' &&
+                        plotKind !== 'vector_3d' && (
                           <div class="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-sky-500/10 border border-sky-500/30 text-[10px] min-w-0">
                             <div class="flex items-center gap-1.5 min-w-0">
                               <span class="font-mono text-sky-700 dark:text-sky-300 truncate">
@@ -1253,7 +1264,10 @@ export function ExpressionSidebar({
         <FloatingPopover
           open={Boolean(activeStyleExpr)}
           anchorEl={styleBtnRefs.current.get(activeStyleExpr.id) ?? null}
-          onClose={() => setOpenStyleMenuExprId(null)}
+          onClose={() => {
+            setOpenStyleMenuExprId(null);
+            setParamRangeError(null);
+          }}
           align="left"
           preferredWidthPx={240}
           testId={`expr-style-popover-${activeStyleExpr.id}`}
@@ -1518,6 +1532,45 @@ export function ExpressionSidebar({
                     styleClassified.independentVars?.[0] ??
                     (spk === 'parametric_curve_3d' ? 't' : 'u');
                   const var1 = styleClassified.independentVars?.[1] ?? 'v';
+                  const commitParamBound = (
+                    axis: 'u' | 'v',
+                    bound: 'min' | 'max',
+                    raw: string
+                  ): void => {
+                    const trimmed = raw.trim();
+                    const curRange = axis === 'u' ? curRangeU : curRangeV;
+                    const curVal = bound === 'min' ? curRange[0] : curRange[1];
+                    const varName = axis === 'u' ? var0 : var1;
+                    if (!trimmed) {
+                      setParamRangeError(null);
+                      return;
+                    }
+                    const parsed = parseNumericOrConstExpr(trimmed);
+                    if (parsed === null) {
+                      setParamRangeError(`Invalid ${varName} ${bound}: "${trimmed}"`);
+                      return;
+                    }
+                    // Preserve full Float64 precision (e.g. 2π) when input is unchanged on focus/blur
+                    if (Math.abs(parsed - curVal) <= 1e-12 * Math.max(1, Math.abs(curVal))) {
+                      setParamRangeError(null);
+                      return;
+                    }
+                    const nextMin = bound === 'min' ? parsed : curRange[0];
+                    const nextMax = bound === 'max' ? parsed : curRange[1];
+                    if (nextMin >= nextMax) {
+                      setParamRangeError(
+                        `Invalid range: ${varName} min (${nextMin}) must be < max (${nextMax})`
+                      );
+                      return;
+                    }
+                    setParamRangeError(null);
+                    storeState.updateExpressionStyle(
+                      activeStyleExpr.id,
+                      axis === 'u'
+                        ? { paramRange: [nextMin, nextMax] }
+                        : { paramRangeV: [nextMin, nextMax] }
+                    );
+                  };
                   return (
                   <div class="flex flex-col gap-1">
                     <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
@@ -1527,21 +1580,14 @@ export function ExpressionSidebar({
                       <span class="font-bold text-neutral-500">{var0}</span>
                       <input
                         key={`p0-min-${activeStyleExpr.id}-${curRangeU[0]}`}
-                        type="number"
-                        step="any"
+                        type="text"
+                        inputMode="decimal"
                         aria-label={`${var0} min`}
                         aria-valuetext={String(curRangeU[0])}
                         defaultValue={String(curRangeU[0])}
-                        onBlur={(e) => {
-                          const raw = (e.target as HTMLInputElement).value.trim();
-                          const v = Number(raw);
-                          if (raw && Number.isFinite(v) && v !== curRangeU[0]) {
-                            const nextMax = v > curRangeU[1] ? v : curRangeU[1];
-                            storeState.updateExpressionStyle(activeStyleExpr.id, {
-                              paramRange: [v, nextMax],
-                            });
-                          }
-                        }}
+                        onBlur={(e) =>
+                          commitParamBound('u', 'min', (e.target as HTMLInputElement).value)
+                        }
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                         }}
@@ -1549,21 +1595,14 @@ export function ExpressionSidebar({
                       />
                       <input
                         key={`p0-max-${activeStyleExpr.id}-${curRangeU[1]}`}
-                        type="number"
-                        step="any"
+                        type="text"
+                        inputMode="decimal"
                         aria-label={`${var0} max`}
                         aria-valuetext={String(curRangeU[1])}
                         defaultValue={String(curRangeU[1])}
-                        onBlur={(e) => {
-                          const raw = (e.target as HTMLInputElement).value.trim();
-                          const v = Number(raw);
-                          if (raw && Number.isFinite(v) && v !== curRangeU[1]) {
-                            const nextMin = v < curRangeU[0] ? v : curRangeU[0];
-                            storeState.updateExpressionStyle(activeStyleExpr.id, {
-                              paramRange: [nextMin, v],
-                            });
-                          }
-                        }}
+                        onBlur={(e) =>
+                          commitParamBound('u', 'max', (e.target as HTMLInputElement).value)
+                        }
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                         }}
@@ -1575,21 +1614,14 @@ export function ExpressionSidebar({
                         <span class="font-bold text-neutral-500">{var1}</span>
                         <input
                           key={`p1-min-${activeStyleExpr.id}-${curRangeV[0]}`}
-                          type="number"
-                          step="any"
+                          type="text"
+                          inputMode="decimal"
                           aria-label={`${var1} min`}
                           aria-valuetext={String(curRangeV[0])}
                           defaultValue={String(curRangeV[0])}
-                          onBlur={(e) => {
-                            const raw = (e.target as HTMLInputElement).value.trim();
-                            const v = Number(raw);
-                            if (raw && Number.isFinite(v) && v !== curRangeV[0]) {
-                              const nextMax = v > curRangeV[1] ? v : curRangeV[1];
-                              storeState.updateExpressionStyle(activeStyleExpr.id, {
-                                paramRangeV: [v, nextMax],
-                              });
-                            }
-                          }}
+                          onBlur={(e) =>
+                            commitParamBound('v', 'min', (e.target as HTMLInputElement).value)
+                          }
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                           }}
@@ -1597,27 +1629,29 @@ export function ExpressionSidebar({
                         />
                         <input
                           key={`p1-max-${activeStyleExpr.id}-${curRangeV[1]}`}
-                          type="number"
-                          step="any"
+                          type="text"
+                          inputMode="decimal"
                           aria-label={`${var1} max`}
                           aria-valuetext={String(curRangeV[1])}
                           defaultValue={String(curRangeV[1])}
-                          onBlur={(e) => {
-                            const raw = (e.target as HTMLInputElement).value.trim();
-                            const v = Number(raw);
-                            if (raw && Number.isFinite(v) && v !== curRangeV[1]) {
-                              const nextMin = v < curRangeV[0] ? v : curRangeV[0];
-                              storeState.updateExpressionStyle(activeStyleExpr.id, {
-                                paramRangeV: [nextMin, v],
-                              });
-                            }
-                          }}
+                          onBlur={(e) =>
+                            commitParamBound('v', 'max', (e.target as HTMLInputElement).value)
+                          }
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                           }}
                           class="w-full h-6 px-1 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700"
                         />
                       </div>
+                    )}
+                    {paramRangeError && (
+                      <p
+                        role="alert"
+                        data-testid="param-range-error"
+                        class="text-[10px] font-medium text-red-600 dark:text-red-400 leading-tight"
+                      >
+                        {paramRangeError}
+                      </p>
                     )}
                   </div>
                   );

@@ -1285,7 +1285,17 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
 
     clearAllExpressions() {
       const g = get().graph;
-      commitGraph({ ...g, expressions: [], sliders: {} }, true);
+      const blank = createInitialGraphState('T-00');
+      commitGraph(
+        {
+          ...g,
+          activeTemplateId: blank.activeTemplateId,
+          title: blank.title,
+          expressions: [],
+          sliders: {},
+        },
+        true
+      );
     },
 
     toggleExpressionProp(id, prop) {
@@ -2086,7 +2096,10 @@ export const graphStore = createStore<GraphStoreState>((set, get) => {
     },
 
     setCamera3D(camera3D) {
-      commitGraph({ ...get().graph, camera3D }, false, true);
+      const g = get().graph;
+      const prevProj = g.camera3D?.projection ?? 'perspective';
+      const projectionChanged = prevProj !== camera3D.projection;
+      commitGraph({ ...g, camera3D }, projectionChanged, true);
     },
 
     setMath3DFlags(patch) {

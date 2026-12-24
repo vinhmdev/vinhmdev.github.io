@@ -24,8 +24,8 @@ import {
   type PublicGraphItem,
 } from '../state/firebase-gallery-store';
 import {
-  clearStateFromLocalStorage,
-  loadStateFromLocalStorage,
+  clearManualSnapshotFromLocalStorage,
+  loadManualSnapshotFromLocalStorage,
 } from '../state/local-persistence';
 import type { GraphStoreState } from '../state/store';
 import type { GraphStateV2 } from '../types/state';
@@ -77,7 +77,7 @@ export function CommunityGalleryDrawer({
     if (!storeState.galleryDrawerOpen) return;
     setTab(storeState.galleryInitialTab || 'examples');
     setMyDocs(docHistoryStore.getDocs());
-    setLocalSavedGraph(loadStateFromLocalStorage());
+    setLocalSavedGraph(loadManualSnapshotFromLocalStorage());
   }, [storeState.galleryDrawerOpen, storeState.galleryInitialTab]);
 
   useEffect(() => {
@@ -327,7 +327,7 @@ export function CommunityGalleryDrawer({
                     <button
                       type="button"
                       onClick={() => {
-                        clearStateFromLocalStorage();
+                        clearManualSnapshotFromLocalStorage();
                         setLocalSavedGraph(null);
                       }}
                       class="p-1.5 text-neutral-400 hover:text-red-500"

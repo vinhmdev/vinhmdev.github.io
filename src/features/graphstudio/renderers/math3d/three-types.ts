@@ -4,6 +4,7 @@
  * Keeps `three` strictly out of the main 2D bundle so `Math3DViewport.tsx` can
  * dynamically `import('./math3d-engine')` only when 3D mode is actually opened.
  */
+import type { MathExprPlotKind } from '../../types/math';
 import type {
   Math3DAspectMode,
   Math3DCameraState,
@@ -286,4 +287,98 @@ export function computeAutoFitBounds3D(packets: Math3DRenderPacket[]): Viewport3
   const [yMin, yMax] = axisRange(ys);
   const [zMin, zMax] = axisRange(zs);
   return { xMin, xMax, yMin, yMax, zMin, zMax };
+}
+
+const GREEK_CANVAS_MAP: Record<string, string> = {
+  alpha: 'α',
+  beta: 'β',
+  gamma: 'γ',
+  delta: 'δ',
+  epsilon: 'ε',
+  varepsilon: 'ε',
+  zeta: 'ζ',
+  eta: 'η',
+  theta: 'θ',
+  vartheta: 'θ',
+  lambda: 'λ',
+  mu: 'μ',
+  nu: 'ν',
+  xi: 'ξ',
+  pi: 'π',
+  rho: 'ρ',
+  sigma: 'σ',
+  tau: 'τ',
+  phi: 'φ',
+  varphi: 'φ',
+  chi: 'χ',
+  psi: 'ψ',
+  omega: 'ω',
+  Gamma: 'Γ',
+  Delta: 'Δ',
+  Theta: 'Θ',
+  Lambda: 'Λ',
+  Sigma: 'Σ',
+  Phi: 'Φ',
+  Psi: 'Ψ',
+  Omega: 'Ω',
+};
+
+/**
+ * Converts LaTeX vector/accent/Greek commands into crisp Unicode glyphs suitable
+ * for Three.js canvas text sprites and Probe HUD labels (e.g. `\vec{v}` -> `v⃗`).
+ */
+export function cleanLatexSymbolForCanvas(raw: string): string {
+  let out = raw.trim();
+  if (!out) return out;
+  out = out.replace(/\\(?:vec|overrightarrow)\s*\{([^{}]+)\}/g, '$1\u20D7');
+  out = out.replace(/\\(?:vec|overrightarrow)\s+([a-zA-Z])/g, '$1\u20D7');
+  out = out.replace(/\\(?:mathbf|boldsymbol|bm|mathrm|text|operatorname)\s*\{([^{}]+)\}/g, '$1');
+  out = out.replace(/\\([a-zA-Z]+)/g, (_, cmd: string) => GREEK_CANVAS_MAP[cmd] ?? cmd);
+  out = out.replace(/[{}]/g, '');
+  return out.trim();
+}
+
+function formatCompactCoord(v: number): string {
+  if (!Number.isFinite(v)) return 'NaN';
+  if (v === 0) return '0';
+  const abs = Math.abs(v);
+  if (abs < 1e-2 || abs >= 1e5) return v.toExponential(1).replace('+', '');
+  return String(Number(v.toFixed(2)));
+}
+
+/**
+ * Produces human-readable labels for 3D packets so vectors render as `v⃗` (never `\vec{v}`)
+ * and unnamed 3D points render as `P(x, y, z)` (never `f_5(x)`).
+ */
+export function formatMath3DObjectLabel(
+  rawLabel: string | undefined,
+  plotKind: MathExprPlotKind,
+  latex: string,
+  coords?: [number, number, number]
+): string {
+  const trimmed = rawLabel?.trim();
+  const hasExplicitLhs = latex.includes('=');
+
+  if (plotKind === 'vector_3d') {
+    const base = trimmed || (hasExplicitLhs ? latex.slice(0, latex.indexOf('=')).trim() : 'v');
+    const cleaned = cleanLatexSymbolForCanvas(base);
+    if (!cleaned) return 'v\u20D7';
+    if (cleaned.includes('\u20D7') || cleaned.includes('(')) return cleaned;
+    return `${cleaned}\u20D7`;
+  }
+
+  if (plotKind === 'point_3d') {
+    if (trimmed) return cleanLatexSymbolForCanvas(trimmed);
+    if (hasExplicitLhs) {
+      const lhs = cleanLatexSymbolForCanvas(latex.slice(0, latex.indexOf('=')));
+      if (lhs) return lhs;
+    }
+    if (coords) {
+      return `P(${formatCompactCoord(coords[0])}, ${formatCompactCoord(coords[1])}, ${formatCompactCoord(coords[2])})`;
+    }
+    return 'P';
+  }
+
+  if (trimmed) return cleanLatexSymbolForCanvas(trimmed);
+  return '';
 }

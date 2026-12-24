@@ -8,7 +8,9 @@
 import {
   buildUserFunctionRegistry,
   classifyLatexExpression,
+  isTupleValuedDefinition,
 } from '../core/parser/ast-classifier';
+import { formatMath3DObjectLabel } from '../renderers/math3d/three-types';
 import {
   compileJet2Kernel,
   compileMultivarKernel,
@@ -94,6 +96,77 @@ interface CachedExpressionEntry {
 }
 
 const kernelCache = new Map<string, CachedExpressionEntry>();
+
+interface CachedUserFnEntry {
+  registry: UserFunctionRegistry;
+  tag: string;
+}
+
+const userFnRegistryCache = new Map<string, CachedUserFnEntry>();
+
+interface CachedCurve3DResult {
+  originOffset: [number, number, number];
+  positions: Float32Array;
+  paramValues: Float32Array;
+  tangents: Float32Array;
+  isDegeneratePoint: boolean;
+}
+
+const curve3DResultCache = new Map<string, CachedCurve3DResult>();
+
+function getCachedUserFunctions(
+  expressions: ComputeJobRequest['expressions'],
+  functionLibrary: ComputeJobRequest['functionLibrary']
+): CachedUserFnEntry {
+  const scalarDefs: string[] = [];
+  for (let i = 0; i < expressions.length; i++) {
+    const lx = expressions[i].latex;
+    if (lx.includes('=') && !isTupleValuedDefinition(lx)) {
+      scalarDefs.push(lx);
+    }
+  }
+  const libTag = functionLibrary
+    ? functionLibrary
+        .filter((f) => f.enabled)
+        .map((f) => `${f.name}:${f.definitionLatex}:${JSON.stringify(f.paramConfigs ?? {})}`)
+        .join(';')
+    : 'default';
+  const cacheKey = `${libTag}||${scalarDefs.join('|')}`;
+  const hit = userFnRegistryCache.get(cacheKey);
+  if (hit) {
+    userFnRegistryCache.delete(cacheKey);
+    userFnRegistryCache.set(cacheKey, hit);
+    return hit;
+  }
+  const registry = buildUserFunctionRegistry(expressions, functionLibrary);
+  const tag = Object.keys(registry)
+    .sort()
+    .map(
+      (k) =>
+        `${k}:${registry[k].rawLatex}:${JSON.stringify(registry[k].paramConfigs ?? {})}`
+    )
+    .join('|');
+  const entry: CachedUserFnEntry = { registry, tag };
+  if (userFnRegistryCache.size >= 64) {
+    const oldest = userFnRegistryCache.keys().next().value;
+    if (oldest) userFnRegistryCache.delete(oldest);
+  }
+  userFnRegistryCache.set(cacheKey, entry);
+  return entry;
+}
+
+function getParamFingerprint(
+  paramNames: string[] | undefined,
+  paramValues: Record<string, number>
+): string {
+  if (!paramNames || paramNames.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < paramNames.length; i++) {
+    const name = paramNames[i];
+    out += `${name}=${paramValues[name] ?? 0},`;
+  }
+  return out;
+}
 
 const LOSS_TEMPLATE_HEADS = new Set([
   'BCEWithLogits',
@@ -307,21 +380,12 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
 
   const hasCustomFnContext =
     Boolean(req.functionLibrary) ||
-    req.expressions.some((e) => e.latex.includes('='));
-  const userFunctions = hasCustomFnContext
-    ? buildUserFunctionRegistry(req.expressions, req.functionLibrary)
+    req.expressions.some((e) => e.latex.includes('=') && !isTupleValuedDefinition(e.latex));
+  const userFnEntry = hasCustomFnContext
+    ? getCachedUserFunctions(req.expressions, req.functionLibrary)
     : undefined;
-  const fnCacheTag = userFunctions
-    ? Object.keys(userFunctions)
-        .sort()
-        .map(
-          (k) =>
-            `${k}:${userFunctions[k].rawLatex}:${JSON.stringify(
-              userFunctions[k].paramConfigs ?? {}
-            )}`
-        )
-        .join('|')
-    : '';
+  const userFunctions = userFnEntry?.registry;
+  const fnCacheTag = userFnEntry?.tag ?? '';
 
   const unlockedSymbols = new Set<string>();
   if (req.paramBounds) {
@@ -545,25 +609,49 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
             (bounds3D.yMin + bounds3D.yMax) * 0.5,
             (bounds3D.zMin + bounds3D.zMax) * 0.5,
           ];
-          const sampled = sampleParametricCurve3DAdaptive(
-            kx,
-            ky,
-            kz,
-            req.paramValues,
-            tRange,
-            {
-              bounds: bounds3D,
-              maxDepth: req.interactive ? 4 : 6,
-              maxPoints: req.interactive ? 1024 : 4096,
-              seedSegments: req.interactive ? 64 : 128,
-              domainPredicate: compiled.domainCondKernel
-                ? (tVal) => compiled.domainCondKernel!.eval1(tVal, req.paramValues) > 0.5
-                : undefined,
-              strictMin: compiled.domainStrictMin,
-              strictMax: compiled.domainStrictMax,
-              originOffset,
+          const denseScene = req.expressions.length > 20;
+          const seedSegments = req.interactive ? 64 : denseScene ? 64 : 128;
+          const maxDepth = req.interactive ? 4 : 6;
+          const maxPoints = req.interactive ? 1024 : 4096;
+          const curveCacheKey = `${item.latex}|${fnCacheTag}|${tRange[0]},${tRange[1]}|${bounds3D.xMin},${bounds3D.xMax},${bounds3D.yMin},${bounds3D.yMax},${bounds3D.zMin},${bounds3D.zMax}|${seedSegments},${maxDepth},${maxPoints}|${getParamFingerprint(compiled.paramNames, req.paramValues)}`;
+          let sampled = curve3DResultCache.get(curveCacheKey);
+          if (sampled) {
+            curve3DResultCache.delete(curveCacheKey);
+            curve3DResultCache.set(curveCacheKey, sampled);
+          } else {
+            const fresh = sampleParametricCurve3DAdaptive(
+              kx,
+              ky,
+              kz,
+              req.paramValues,
+              tRange,
+              {
+                bounds: bounds3D,
+                maxDepth,
+                maxPoints,
+                seedSegments,
+                domainPredicate: compiled.domainCondKernel
+                  ? (tVal) => compiled.domainCondKernel!.eval1(tVal, req.paramValues) > 0.5
+                  : undefined,
+                strictMin: compiled.domainStrictMin,
+                strictMax: compiled.domainStrictMax,
+                originOffset,
+              }
+            );
+            sampled = {
+              originOffset: fresh.originOffset,
+              positions: fresh.positions,
+              paramValues: fresh.paramValues,
+              tangents: fresh.tangents,
+              isDegeneratePoint: fresh.isDegeneratePoint,
+            };
+            if (curve3DResultCache.size >= 256) {
+              const oldest = curve3DResultCache.keys().next().value;
+              if (oldest) curve3DResultCache.delete(oldest);
             }
-          );
+            curve3DResultCache.set(curveCacheKey, sampled);
+          }
+          // Return cloned typed arrays so Worker Transferables never detach the cache
           math3DPackets.push({
             kind: 'curve',
             exprId: item.id,
@@ -572,10 +660,10 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
             visible: true,
             lineWidth: item.lineWidth ?? 2.6,
             lineStyle: item.lineStyle,
-            originOffset: sampled.originOffset,
-            positions: sampled.positions,
-            paramValues: sampled.paramValues,
-            tangents: sampled.tangents,
+            originOffset: [...sampled.originOffset],
+            positions: new Float32Array(sampled.positions),
+            paramValues: new Float32Array(sampled.paramValues),
+            tangents: new Float32Array(sampled.tangents),
             isDegeneratePoint: sampled.isDegeneratePoint || undefined,
           });
         }
@@ -609,27 +697,30 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
         const px = kx.eval1(0, req.paramValues);
         const py = ky.eval1(0, req.paramValues);
         const pz = kz.eval1(0, req.paramValues);
+        const pos: [number, number, number] = [
+          Number.isFinite(px) ? px : 0,
+          Number.isFinite(py) ? py : 0,
+          Number.isFinite(pz) ? pz : 0,
+        ];
+        const pointLabel = formatMath3DObjectLabel(item.label, 'point_3d', item.latex, pos);
         math3DPackets.push({
           kind: 'point',
           exprId: item.id,
-          label: displayLabel,
+          label: pointLabel,
           color: item.color,
           visible: true,
-          position: [
-            Number.isFinite(px) ? px : 0,
-            Number.isFinite(py) ? py : 0,
-            Number.isFinite(pz) ? pz : 0,
-          ],
+          position: pos,
         });
       } else if (plotKind === 'vector_3d' && compiled.tuple3DKernels) {
         const [kx, ky, kz] = compiled.tuple3DKernels;
         const vx = kx.eval1(0, req.paramValues);
         const vy = ky.eval1(0, req.paramValues);
         const vz = kz.eval1(0, req.paramValues);
+        const vecLabel = formatMath3DObjectLabel(item.label, 'vector_3d', item.latex);
         math3DPackets.push({
           kind: 'vector',
           exprId: item.id,
-          label: displayLabel,
+          label: vecLabel,
           color: item.color,
           visible: true,
           origin: [0, 0, 0],
