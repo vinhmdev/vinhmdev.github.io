@@ -47,6 +47,8 @@ export type RightViewportMode =
 
 export type SurfaceShadingMode = 'solid' | 'heightmap' | 'wireframe';
 
+export type Math3DAspectMode = 'equal' | 'box_fit';
+
 export interface Viewport3DBounds {
   xMin: number;
   xMax: number;
@@ -68,6 +70,8 @@ export interface Math3DProbeState {
   exprId: string;
   label?: string;
   color: string;
+  /** Probed 3D object kind */
+  targetKind?: 'surface' | 'curve' | 'point' | 'vector';
   /** Point in Math Z-up coordinates */
   x: number;
   y: number;
@@ -79,6 +83,12 @@ export interface Math3DProbeState {
   /** Partial derivatives for explicit surfaces z = f(x, y) */
   dzdx?: number;
   dzdy?: number;
+  /** Nearest curve parameter t for parametric 3D curves (or x for lifted 2D curves) */
+  paramT?: number;
+  /** Tangent vector r'(t) in Math Z-up coordinates */
+  tangent?: [number, number, number];
+  /** Speed |r'(t)| (or vector magnitude) */
+  speed?: number;
 }
 
 /** URL Hash routing session state machine to prevent overwriting E2EE / Gallery links */
@@ -270,6 +280,8 @@ export interface GraphStateV2 {
   show3DGrid?: boolean;
   /** Enable interactive 3D raycast surface probe & tangent plane (default: false) */
   show3DProbe?: boolean;
+  /** 3D aspect ratio mode: 'equal' (true metric scale) or 'box_fit' (fill normalized cube) */
+  aspectMode3D?: Math3DAspectMode;
 }
 
 /** Computed geometry packet returned from Worker to Main Thread */
@@ -310,6 +322,8 @@ export interface Math3DSurfacePacket {
   indices: Uint32Array;
   /** Optional parametric/grid UV coordinates [u, v, ...] for crisp fwidth() grid lines */
   uvs?: Float32Array;
+  /** Optional Float64 CPU origin offset [ox, oy, oz] subtracted before storing Float32 positions */
+  originOffset?: [number, number, number];
   zMin: number;
   zMax: number;
   /** Symbolic partial derivative ∂z/∂x LaTeX (explicit surfaces) */
@@ -329,8 +343,19 @@ export interface Math3DCurvePacket {
   color: string;
   visible: boolean;
   lineWidth: number;
-  /** Interleaved [x, y, z, ...] in Math Z-up coordinates with NaN, NaN, NaN breaks */
+  lineStyle?: CurveLineStyle;
+  /** Interleaved [x, y, z, ...] in Math Z-up coordinates (shifted by originOffset) with NaN, NaN, NaN breaks */
   positions: Float32Array;
+  /** Optional Float64 CPU origin offset [ox, oy, oz] subtracted before storing Float32 positions */
+  originOffset?: [number, number, number];
+  /** Optional parallel parameter values [t0, t1, ...] aligned with vertices (NaN on breaks) */
+  paramValues?: Float32Array;
+  /** Optional parallel tangent vectors [dx0, dy0, dz0, ...] in Math Z-up coordinates */
+  tangents?: Float32Array;
+  /** True when this curve is a 2D curve y = f(x) lifted onto z = zPlane */
+  isLifted2D?: boolean;
+  /** True when the curve degenerated to a constant/single point (fallback marker) */
+  isDegeneratePoint?: boolean;
   errorMessage?: string;
 }
 

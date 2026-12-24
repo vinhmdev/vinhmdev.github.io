@@ -48,6 +48,7 @@ const DIRECT_HEADS = new Set([
   'Abs',
   'Floor',
   'Ceil',
+  'Round',
   'Erf',
   'Gamma',
   'Max',

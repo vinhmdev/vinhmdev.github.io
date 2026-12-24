@@ -124,6 +124,14 @@ export interface ClassifiedAST {
   tupleComponents?: MathJsonExpr[];
   /** True when the expression explicitly uses `vec(...)` or `\vec{...} = (...)` */
   isVector3D?: boolean;
+  /** Optional extracted domain interval [min, max] for parametric curves (e.g. `{0 <= t <= 20}`) */
+  domainRange?: [number, number];
+  /** True when the lower bound of `domainRange` is strict (`<` / `>`) */
+  domainStrictMin?: boolean;
+  /** True when the upper bound of `domainRange` is strict (`<` / `>`) */
+  domainStrictMax?: boolean;
+  /** Optional raw boolean domain condition AST extracted from `{...}` on a 3D tuple */
+  domainCondition?: MathJsonExpr;
 }
 
 /**

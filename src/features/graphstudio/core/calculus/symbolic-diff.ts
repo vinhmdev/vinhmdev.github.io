@@ -414,6 +414,7 @@ function diffNode(expr: MathJsonExpr, v: string): MathJsonExpr {
 
     case 'Floor':
     case 'Ceil':
+    case 'Round':
     case 'Less':
     case 'LessEqual':
     case 'Greater':
@@ -663,6 +664,12 @@ export function mathJsonToLatex(expr: MathJsonExpr): string {
       return `\\min(${s.join(', ')})`;
     case 'Erf':
       return `\\operatorname{erf}(${s[0]})`;
+    case 'Floor':
+      return `\\lfloor ${s[0]} \\rfloor`;
+    case 'Ceil':
+      return `\\lceil ${s[0]} \\rceil`;
+    case 'Round':
+      return `\\operatorname{round}(${s[0]})`;
     case 'Huber':
       return `\\operatorname{huber}(${s.join(', ')})`;
     case 'Hinge':

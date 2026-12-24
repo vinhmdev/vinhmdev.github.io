@@ -25,6 +25,7 @@ import { extractPointsOfInterest } from '../core/geometry/poi-finder';
 import { meshExplicitSurface } from '../core/geometry3d/explicit-surface-mesher';
 import { meshImplicitSurfaceNets } from '../core/geometry3d/implicit-surface-nets';
 import {
+  clipSegment3DLiangBarsky,
   meshParametricSurface3D,
   sampleParametricCurve3D,
 } from '../core/geometry3d/parametric-mesher';
@@ -76,6 +77,11 @@ interface CachedExpressionEntry {
   tuple3DKernels?: [CompiledMultivarKernel, CompiledMultivarKernel, CompiledMultivarKernel];
   partialDxLatex?: string;
   partialDyLatex?: string;
+  domainRange?: [number, number];
+  domainStrictMin?: boolean;
+  domainStrictMax?: boolean;
+  domainCondition?: MathJsonExpr;
+  domainCondKernel?: CompiledMultivarKernel;
   firstDerivLatex?: string;
   secondDerivLatex?: string;
   paramNames?: string[];
@@ -177,38 +183,54 @@ function getOrCompileExpression(
     | undefined;
   let partialDxLatex: string | undefined;
   let partialDyLatex: string | undefined;
+  let domainCondKernel: CompiledMultivarKernel | undefined;
   let firstDerivLatex: string | undefined;
   let secondDerivLatex: string | undefined;
 
-  if (isTuple3D && classified.tupleComponents) {
-    const [cx, cy, cz] = classified.tupleComponents;
-    tuple3DKernels = [
-      compileMultivarKernel(cx, indepVars, { unlockedSymbols }),
-      compileMultivarKernel(cy, indepVars, { unlockedSymbols }),
-      compileMultivarKernel(cz, indepVars, { unlockedSymbols }),
-    ];
-  } else if (plotKind === 'explicit_3d') {
-    scalar3DKernel = compileMultivarKernel(classified.stabilizedExpr, ['x', 'y'], {
-      unlockedSymbols,
-    });
-    partialDxLatex = mathJsonToLatex(symbolicDiff(classified.stabilizedExpr, 'x'));
-    partialDyLatex = mathJsonToLatex(symbolicDiff(classified.stabilizedExpr, 'y'));
-    // Also compile 1D kernel (slice y = param) for 2D compatibility if needed
-    kernel = compileJet2Kernel(classified.stabilizedExpr, classified.primaryVar, {
-      unlockedSymbols,
-    });
-  } else if (plotKind === 'implicit_3d') {
-    scalar3DKernel = compileMultivarKernel(classified.stabilizedExpr, ['x', 'y', 'z'], {
-      unlockedSymbols,
-    });
-  } else {
-    kernel = compileJet2Kernel(classified.stabilizedExpr, classified.primaryVar, {
-      unlockedSymbols,
-    });
-    const d1Ast = symbolicDiff(classified.stabilizedExpr, classified.primaryVar);
-    const d2Ast = symbolicSecondDiff(classified.stabilizedExpr, classified.primaryVar);
-    firstDerivLatex = mathJsonToLatex(d1Ast);
-    secondDerivLatex = mathJsonToLatex(d2Ast);
+  try {
+    if (isTuple3D && classified.tupleComponents) {
+      const [cx, cy, cz] = classified.tupleComponents;
+      tuple3DKernels = [
+        compileMultivarKernel(cx, indepVars, { unlockedSymbols }),
+        compileMultivarKernel(cy, indepVars, { unlockedSymbols }),
+        compileMultivarKernel(cz, indepVars, { unlockedSymbols }),
+      ];
+      if (classified.domainCondition && indepVars.length > 0) {
+        domainCondKernel = compileMultivarKernel(classified.domainCondition, indepVars, {
+          unlockedSymbols,
+        });
+      }
+    } else if (plotKind === 'explicit_3d') {
+      scalar3DKernel = compileMultivarKernel(classified.stabilizedExpr, ['x', 'y'], {
+        unlockedSymbols,
+      });
+      partialDxLatex = mathJsonToLatex(symbolicDiff(classified.stabilizedExpr, 'x'));
+      partialDyLatex = mathJsonToLatex(symbolicDiff(classified.stabilizedExpr, 'y'));
+      // Also compile 1D kernel (slice y = param) for 2D compatibility if needed
+      kernel = compileJet2Kernel(classified.stabilizedExpr, classified.primaryVar, {
+        unlockedSymbols,
+      });
+    } else if (plotKind === 'implicit_3d') {
+      scalar3DKernel = compileMultivarKernel(classified.stabilizedExpr, ['x', 'y', 'z'], {
+        unlockedSymbols,
+      });
+    } else {
+      kernel = compileJet2Kernel(classified.stabilizedExpr, classified.primaryVar, {
+        unlockedSymbols,
+      });
+      const d1Ast = symbolicDiff(classified.stabilizedExpr, classified.primaryVar);
+      const d2Ast = symbolicSecondDiff(classified.stabilizedExpr, classified.primaryVar);
+      firstDerivLatex = mathJsonToLatex(d1Ast);
+      secondDerivLatex = mathJsonToLatex(d2Ast);
+    }
+  } catch (err) {
+    const invalidEntry: CachedExpressionEntry = {
+      latex,
+      valid: false,
+      errorMessage: err instanceof Error ? err.message : 'Expression compilation error',
+    };
+    kernelCache.set(cacheKey, invalidEntry);
+    return invalidEntry;
   }
 
   const paramNames = classified.symbols
@@ -255,6 +277,11 @@ function getOrCompileExpression(
     tuple3DKernels,
     partialDxLatex,
     partialDyLatex,
+    domainRange: classified.domainRange,
+    domainStrictMin: classified.domainStrictMin,
+    domainStrictMax: classified.domainStrictMax,
+    domainCondition: classified.domainCondition,
+    domainCondKernel,
     firstDerivLatex,
     secondDerivLatex,
     paramNames,
@@ -501,24 +528,44 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
         });
       } else if (plotKind === 'parametric_curve_3d' && compiled.tuple3DKernels) {
         const [kx, ky, kz] = compiled.tuple3DKernels;
-        const tRange: [number, number] = item.paramRange ?? [0, 4 * Math.PI];
-        const positions = sampleParametricCurve3D(
-          kx,
-          ky,
-          kz,
-          req.paramValues,
-          tRange,
-          360
-        );
-        math3DPackets.push({
-          kind: 'curve',
-          exprId: item.id,
-          label: displayLabel,
-          color: item.color,
-          visible: true,
-          lineWidth: item.lineWidth ?? 2.6,
-          positions,
-        });
+        const tRange: [number, number] =
+          compiled.domainRange ?? item.paramRange ?? [0, 4 * Math.PI];
+        if (tRange[0] > tRange[1]) {
+          math3DPackets.push({
+            kind: 'error',
+            exprId: item.id,
+            label: displayLabel,
+            color: item.color,
+            visible: true,
+            errorMessage: `Invalid parameter range: tMin (${tRange[0]}) > tMax (${tRange[1]})`,
+          });
+        } else {
+          const originOffset: [number, number, number] = [
+            (bounds3D.xMin + bounds3D.xMax) * 0.5,
+            (bounds3D.yMin + bounds3D.yMax) * 0.5,
+            (bounds3D.zMin + bounds3D.zMax) * 0.5,
+          ];
+          const positions = sampleParametricCurve3D(
+            kx,
+            ky,
+            kz,
+            req.paramValues,
+            tRange,
+            req.interactive ? 180 : 360,
+            bounds3D
+          );
+          math3DPackets.push({
+            kind: 'curve',
+            exprId: item.id,
+            label: displayLabel,
+            color: item.color,
+            visible: true,
+            lineWidth: item.lineWidth ?? 2.6,
+            lineStyle: item.lineStyle,
+            originOffset,
+            positions,
+          });
+        }
       } else if (plotKind === 'implicit_3d' && compiled.scalar3DKernel) {
         const implicitResolution = req.interactive ? 20 : 32;
         const mesh = meshImplicitSurfaceNets(
@@ -595,56 +642,66 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
         });
         const numPts = pts2d.length >> 1;
         const clipped: number[] = [];
-        const yMin3 = bounds3D.yMin;
-        const yMax3 = bounds3D.yMax;
         const zPlane = bounds3D.zMin <= 0 && bounds3D.zMax >= 0 ? 0 : bounds3D.zMin;
+        const originOffset: [number, number, number] = [
+          (bounds3D.xMin + bounds3D.xMax) * 0.5,
+          (bounds3D.yMin + bounds3D.yMax) * 0.5,
+          (bounds3D.zMin + bounds3D.zMax) * 0.5,
+        ];
         let hasPrev = false;
         let prevX = 0;
         let prevY = 0;
-        let prevIn = false;
-
-        const clipCrossY = (
-          x0: number,
-          y0: number,
-          x1: number,
-          y1: number,
-          boundY: number
-        ): number => {
-          const dy = y1 - y0;
-          if (Math.abs(dy) < 1e-12) return x1;
-          const t = Math.min(Math.max((boundY - y0) / dy, 0), 1);
-          return x0 + t * (x1 - x0);
-        };
+        let lastWasBreak = true;
 
         for (let p = 0; p < numPts; p++) {
           const xVal = pts2d[p * 2];
           const yVal = pts2d[p * 2 + 1];
           if (!Number.isFinite(xVal) || !Number.isFinite(yVal)) {
-            if (prevIn) {
+            if (!lastWasBreak) {
               clipped.push(NaN, NaN, NaN);
+              lastWasBreak = true;
             }
             hasPrev = false;
-            prevIn = false;
             continue;
           }
-          const inY = yVal >= yMin3 && yVal <= yMax3;
-          if (inY) {
-            if (hasPrev && !prevIn) {
-              // Entering [yMin3, yMax3] from outside: add exact boundary entry vertex
-              const bY = prevY < yMin3 ? yMin3 : yMax3;
-              clipped.push(clipCrossY(prevX, prevY, xVal, yVal, bY), bY, zPlane);
+          if (hasPrev) {
+            const seg = clipSegment3DLiangBarsky(
+              prevX,
+              prevY,
+              zPlane,
+              xVal,
+              yVal,
+              zPlane,
+              bounds3D
+            );
+            if (!seg) {
+              if (!lastWasBreak) {
+                clipped.push(NaN, NaN, NaN);
+                lastWasBreak = true;
+              }
+            } else {
+              if (lastWasBreak) {
+                clipped.push(
+                  seg.ax - originOffset[0],
+                  seg.ay - originOffset[1],
+                  seg.az - originOffset[2]
+                );
+                lastWasBreak = false;
+              }
+              clipped.push(
+                seg.bx - originOffset[0],
+                seg.by - originOffset[1],
+                seg.bz - originOffset[2]
+              );
+              if (seg.t1 < 1.0 - 1e-12) {
+                clipped.push(NaN, NaN, NaN);
+                lastWasBreak = true;
+              }
             }
-            clipped.push(xVal, yVal, zPlane);
-          } else if (hasPrev && prevIn) {
-            // Exiting [yMin3, yMax3]: add exact boundary exit vertex then break polyline
-            const bY = yVal < yMin3 ? yMin3 : yMax3;
-            clipped.push(clipCrossY(prevX, prevY, xVal, yVal, bY), bY, zPlane);
-            clipped.push(NaN, NaN, NaN);
           }
           hasPrev = true;
           prevX = xVal;
           prevY = yVal;
-          prevIn = inY;
         }
 
         math3DPackets.push({
@@ -654,6 +711,9 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
           color: item.color,
           visible: true,
           lineWidth: item.lineWidth ?? 2.6,
+          lineStyle: item.lineStyle,
+          originOffset,
+          isLifted2D: true,
           positions: new Float32Array(clipped),
         });
       }

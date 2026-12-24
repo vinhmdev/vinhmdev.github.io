@@ -766,6 +766,16 @@ export function compileJet2Kernel(
         break;
       }
 
+      case 'Round': {
+        const a = childIds[0];
+        const bit = nextBit();
+        statements.push(
+          `const v${id} = Math.round(v${a}), d1_${id} = 0.0, d2_${id} = 0.0, bm${id} = bm${a}, dm${id} = dm${a} | ((Math.round(v${a}) & 1) !== 0 ? ${bit} : 0);`
+        );
+        scalarStatements.push(`const v${id} = Math.round(v${a});`);
+        break;
+      }
+
       case 'Lgamma': {
         const a = childIds[0];
         const bit = nextBit();
@@ -1294,6 +1304,9 @@ export function compileMultivarKernel(
         break;
       case 'Ceil':
         bodyStatements.push(`const v${id} = Math.ceil(v${c[0]});`);
+        break;
+      case 'Round':
+        bodyStatements.push(`const v${id} = Math.round(v${c[0]});`);
         break;
       case 'Lgamma':
         bodyStatements.push(`const v${id} = rt.lgamma(v${c[0]});`);

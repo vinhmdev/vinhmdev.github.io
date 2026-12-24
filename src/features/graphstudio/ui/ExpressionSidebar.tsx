@@ -476,26 +476,29 @@ export function ExpressionSidebar({
               const isStyleMenuOpen = openStyleMenuExprId === expr.id;
               const isMoreMenuOpen = openMoreMenuExprId === expr.id;
               const isShadowed = shadowedExprIds.has(expr.id);
+              const supportsFirstDeriv = classified.valid && plotKind === 'curve_2d';
+              const supportsSecondDeriv = classified.valid && plotKind === 'curve_2d';
+              const supportsPartialDeriv = classified.valid && plotKind === 'explicit_3d';
 
               const firstDerivLatex =
-                classified.valid && expr.showFirstDerivative && plotKind === 'curve_2d'
+                supportsFirstDeriv && expr.showFirstDerivative
                   ? curvePacket?.firstDerivFormulaLatex ||
                     mathJsonToLatex(symbolicDiff(classified.stabilizedExpr, classified.primaryVar))
                   : undefined;
               const secondDerivLatex =
-                classified.valid && expr.showSecondDerivative && plotKind === 'curve_2d'
+                supportsSecondDeriv && expr.showSecondDerivative
                   ? curvePacket?.secondDerivFormulaLatex ||
                     mathJsonToLatex(
                       symbolicSecondDiff(classified.stabilizedExpr, classified.primaryVar)
                     )
                   : undefined;
               const partialDxLatex =
-                classified.valid && expr.showFirstDerivative && plotKind === 'explicit_3d'
+                supportsPartialDeriv && expr.showFirstDerivative
                   ? (math3DPacket?.kind === 'surface' ? math3DPacket.partialDxLatex : undefined) ||
                     mathJsonToLatex(symbolicDiff(classified.stabilizedExpr, 'x'))
                   : undefined;
               const partialDyLatex =
-                classified.valid && expr.showFirstDerivative && plotKind === 'explicit_3d'
+                supportsPartialDeriv && expr.showFirstDerivative
                   ? (math3DPacket?.kind === 'surface' ? math3DPacket.partialDyLatex : undefined) ||
                     mathJsonToLatex(symbolicDiff(classified.stabilizedExpr, 'y'))
                   : undefined;
@@ -697,23 +700,42 @@ export function ExpressionSidebar({
                             </button>
                           )}
 
-                          <button
-                            type="button"
-                            onClick={() =>
-                              storeState.toggleExpressionProp(expr.id, 'showFirstDerivative')
-                            }
-                            class={`inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[11px] font-mono border transition-colors ${
-                              expr.showFirstDerivative
-                                ? 'bg-orange-500 text-white border-orange-500'
-                                : 'border-neutral-300 dark:border-neutral-700 text-neutral-500 hover:border-orange-500'
-                            }`}
-                            title={`Toggle 1st Derivative ${derivSymbol}'(${classified.primaryVar}) (dashed)`}
-                          >
-                            <span>{shortDerivSymbol}&apos;</span>
-                          </button>
+                          {supportsFirstDeriv && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                storeState.toggleExpressionProp(expr.id, 'showFirstDerivative')
+                              }
+                              class={`inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[11px] font-mono border transition-colors ${
+                                expr.showFirstDerivative
+                                  ? 'bg-orange-500 text-white border-orange-500'
+                                  : 'border-neutral-300 dark:border-neutral-700 text-neutral-500 hover:border-orange-500'
+                              }`}
+                              title={`Toggle 1st Derivative ${derivSymbol}'(${classified.primaryVar}) (dashed)`}
+                            >
+                              <span>{shortDerivSymbol}&apos;</span>
+                            </button>
+                          )}
+
+                          {supportsPartialDeriv && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                storeState.toggleExpressionProp(expr.id, 'showFirstDerivative')
+                              }
+                              class={`inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[11px] font-mono border transition-colors ${
+                                expr.showFirstDerivative
+                                  ? 'bg-orange-500 text-white border-orange-500'
+                                  : 'border-neutral-300 dark:border-neutral-700 text-neutral-500 hover:border-orange-500'
+                              }`}
+                              title={t('math3d_partial_deriv_tooltip')}
+                            >
+                              <span>∂z</span>
+                            </button>
+                          )}
 
                           {/* Active 2nd Derivative chip surfaced inline when enabled for 1-tap turn-off */}
-                          {expr.showSecondDerivative && (
+                          {supportsSecondDeriv && expr.showSecondDerivative && (
                             <button
                               type="button"
                               onClick={() =>
@@ -1600,25 +1622,38 @@ export function ExpressionSidebar({
             </span>
           </button>
 
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              storeState.toggleExpressionProp(activeMoreExpr.id, 'showSecondDerivative');
-              setOpenMoreMenuExprId(null);
-            }}
-            class="flex items-center justify-between px-3 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          >
-            <span class="flex items-center gap-2">
-              <span class="w-3.5 text-center font-mono font-bold text-orange-500">
-                f&apos;&apos;
-              </span>
-              <span>{t('toggle_second_deriv')}</span>
-            </span>
-            {activeMoreExpr.showSecondDerivative && (
-              <span class="text-orange-500 font-bold">✓</span>
-            )}
-          </button>
+          {(() => {
+            const moreClassified = classifyLatexExpression(
+              activeMoreExpr.latex,
+              graph.symbolOverrides,
+              userFunctions,
+              undefined,
+              { prefer3D }
+            );
+            const morePlotKind = moreClassified.plotKind ?? 'curve_2d';
+            if (!moreClassified.valid || morePlotKind !== 'curve_2d') return null;
+            return (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  storeState.toggleExpressionProp(activeMoreExpr.id, 'showSecondDerivative');
+                  setOpenMoreMenuExprId(null);
+                }}
+                class="flex items-center justify-between px-3 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              >
+                <span class="flex items-center gap-2">
+                  <span class="w-3.5 text-center font-mono font-bold text-orange-500">
+                    f&apos;&apos;
+                  </span>
+                  <span>{t('toggle_second_deriv')}</span>
+                </span>
+                {activeMoreExpr.showSecondDerivative && (
+                  <span class="text-orange-500 font-bold">✓</span>
+                )}
+              </button>
+            );
+          })()}
 
           {!showFitButton && (
             <button

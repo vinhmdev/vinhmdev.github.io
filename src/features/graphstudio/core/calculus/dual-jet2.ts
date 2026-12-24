@@ -292,6 +292,15 @@ export function evalUnaryJet2(
         discMask: u.discMask ^ ((Math.ceil(uv) & 1) !== 0 ? bit : 0),
       };
 
+    case 'Round':
+      return {
+        v: Math.round(uv),
+        d1: 0,
+        d2: 0,
+        branchMask: u.branchMask,
+        discMask: u.discMask ^ ((Math.round(uv) & 1) !== 0 ? bit : 0),
+      };
+
     default:
       return u;
   }

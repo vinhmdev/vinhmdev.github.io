@@ -14,6 +14,9 @@
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import type {
   Math3DCameraState,
   Math3DProbeState,
@@ -119,6 +122,7 @@ export function createMath3DEngine(
   scene.add(probeGroup);
 
   let raycastTargets: THREE.Mesh[] = [];
+  let lineMaterials: LineMaterial[] = [];
   const raycaster = new THREE.Raycaster();
   let needsRender = true;
   let rafId = 0;
@@ -248,6 +252,7 @@ export function createMath3DEngine(
       disposeObjectTree(ch);
     }
     raycastTargets = [];
+    lineMaterials = [];
 
     const span = Math.max(
       bounds.xMax - bounds.xMin,
@@ -317,17 +322,43 @@ export function createMath3DEngine(
         contentGroup.add(mesh);
         raycastTargets.push(mesh);
       } else if (pkt.kind === 'curve') {
-        if (pkt.positions.length < 6) continue;
-        // Split polyline at NaN breaks into contiguous line segments
+        const ox = pkt.originOffset?.[0] ?? 0;
+        const oy = pkt.originOffset?.[1] ?? 0;
+        const oz = pkt.originOffset?.[2] ?? 0;
+        const style = pkt.lineStyle ?? 'solid';
+        const lineWidth = Math.max(0.5, pkt.lineWidth || 2.6);
+        const col = new THREE.Color(pkt.color || '#f97316');
+        const dedupEpsSq = (span * 1e-6) ** 2;
+        const degenerateSpan = span * 1e-5;
+
+        const addFallbackMarker = (tx: number, ty: number, tz: number): void => {
+          const markerGeo = new THREE.SphereGeometry(span * 0.018, 20, 20);
+          const markerMat = new THREE.MeshStandardMaterial({
+            color: col,
+            roughness: 0.3,
+            metalness: 0.1,
+          });
+          const marker = new THREE.Mesh(markerGeo, markerMat);
+          marker.position.set(tx, ty, tz);
+          marker.renderOrder = 3;
+          contentGroup.add(marker);
+        };
+
+        // Gather contiguous segments with NaN breaks & deduplicate zero-length steps
+        const segments: number[][] = [];
         let seg: number[] = [];
+        let lastTx = 0;
+        let lastTy = 0;
+        let lastTz = 0;
+        let hasFirst = false;
+        let firstTx = 0;
+        let firstTy = 0;
+        let firstTz = 0;
+        let maxDispSq = 0;
+
         const flushSegment = (): void => {
           if (seg.length >= 6) {
-            const geo = new THREE.BufferGeometry();
-            geo.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
-            const mat = new THREE.LineBasicMaterial({
-              color: new THREE.Color(pkt.color || '#f97316'),
-            });
-            contentGroup.add(new THREE.Line(geo, mat));
+            segments.push(seg);
           }
           seg = [];
         };
@@ -340,10 +371,62 @@ export function createMath3DEngine(
             flushSegment();
             continue;
           }
-          const tp = mathToThree(x, y, z);
+          const tp = mathToThree(x + ox, y + oy, z + oz);
+          if (!hasFirst) {
+            firstTx = tp[0];
+            firstTy = tp[1];
+            firstTz = tp[2];
+            hasFirst = true;
+          } else {
+            const dFirstSq =
+              (tp[0] - firstTx) ** 2 + (tp[1] - firstTy) ** 2 + (tp[2] - firstTz) ** 2;
+            if (dFirstSq > maxDispSq) maxDispSq = dFirstSq;
+          }
+          if (seg.length >= 3) {
+            const dSq =
+              (tp[0] - lastTx) ** 2 + (tp[1] - lastTy) ** 2 + (tp[2] - lastTz) ** 2;
+            if (dSq < dedupEpsSq) continue;
+          }
           seg.push(tp[0], tp[1], tp[2]);
+          lastTx = tp[0];
+          lastTy = tp[1];
+          lastTz = tp[2];
         }
         flushSegment();
+
+        if (pkt.isDegeneratePoint || (hasFirst && Math.sqrt(maxDispSq) <= degenerateSpan)) {
+          if (hasFirst) {
+            addFallbackMarker(firstTx, firstTy, firstTz);
+          }
+          continue;
+        }
+
+        const isDashed = style === 'dashed' || style === 'dotted';
+        const dashSize = style === 'dotted' ? span * 0.01 : span * 0.036;
+        const gapSize = style === 'dotted' ? span * 0.022 : span * 0.024;
+
+        for (const segCoords of segments) {
+          const geo = new LineGeometry();
+          geo.setPositions(segCoords);
+          const mat = new LineMaterial({
+            color: col.getHex(),
+            linewidth: lineWidth,
+            worldUnits: false,
+            resolution: new THREE.Vector2(viewportW, viewportH),
+            dashed: isDashed,
+            dashScale: 1,
+            dashSize,
+            gapSize,
+            alphaToCoverage: false,
+          });
+          const line = new Line2(geo, mat);
+          line.renderOrder = 3;
+          if (isDashed) {
+            line.computeLineDistances();
+          }
+          contentGroup.add(line);
+          lineMaterials.push(mat);
+        }
       } else if (pkt.kind === 'point') {
         const tp = mathToThree(...pkt.position);
         const sphereGeo = new THREE.SphereGeometry(span * 0.018, 20, 20);
@@ -680,6 +763,9 @@ export function createMath3DEngine(
       orthoCam.top = hh;
       orthoCam.bottom = -hh;
       orthoCam.updateProjectionMatrix();
+      for (const mat of lineMaterials) {
+        mat.resolution.set(w, h);
+      }
       needsRender = true;
     },
 
@@ -698,7 +784,9 @@ export function createMath3DEngine(
       if (axesGroup) disposeObjectTree(axesGroup);
       disposeObjectTree(contentGroup);
       disposeObjectTree(probeGroup);
+      lineMaterials = [];
       renderer.dispose();
+      renderer.forceContextLoss();
     },
   };
 }

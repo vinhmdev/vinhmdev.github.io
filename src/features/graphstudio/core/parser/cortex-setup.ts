@@ -105,6 +105,7 @@ export const ML_FUNCTION_HEADS: Record<string, string> = {
   delta: 'DiracDelta',
   floor: 'Floor',
   ceil: 'Ceil',
+  round: 'Round',
   safesigmoid: 'SafeSigmoid',
   safesoftplus: 'SafeSoftplus',
   safesoftmax: 'SafeSoftmax',
@@ -370,7 +371,34 @@ interface Token {
     | 'pipe';
   value: string;
   pos: number;
+  implicit?: boolean;
 }
+
+const UNARY_PREFIX_FUNCTIONS = new Set([
+  'sin',
+  'cos',
+  'tan',
+  'cot',
+  'sec',
+  'csc',
+  'arcsin',
+  'arccos',
+  'arctan',
+  'asin',
+  'acos',
+  'atan',
+  'sinh',
+  'cosh',
+  'tanh',
+  'sinc',
+  'ln',
+  'log',
+  'log10',
+  'log2',
+  'exp',
+  'sqrt',
+  'cbrt',
+]);
 
 /**
  * Finds the index of a top-level assignment `=` (not inside `{...}`, not `\begin{cases}`,
@@ -553,10 +581,10 @@ function rhsContainsSpatialVar(
 export function extractFunctionSignature(raw: string): FunctionSignature | null {
   const s = raw.trim();
   if (!s) return null;
-  // Unwrap \operatorname{Name}, \text{Name}, \mathrm{Name}, \vec{Name}, \hat{y}, \mathcal{L} before finding top-level =
+  // Unwrap \operatorname{Name}, \text{Name}, \mathrm{Name}, \vec{Name}, \mathbf{Name}, \hat{y}, \mathcal{L} before finding top-level =
   const preUnwrapped = s
     .replace(/\\(?:text|operatorname|mathrm)\s*\{\s*([a-zA-Z0-9_\s-]+)\s*\}/g, '$1')
-    .replace(/\\vec\s*\{\s*([a-zA-Z][a-zA-Z0-9_]*)\s*\}/g, '$1')
+    .replace(/\\(?:vec|mathbf|boldsymbol|bm|overrightarrow)\s*\{\s*([a-zA-Z][a-zA-Z0-9_]*)\s*\}/g, '$1')
     .replace(/_\{([a-zA-Z0-9_]+)\}/g, '_$1');
   const eqIdx = findTopLevelAssignmentEquals(preUnwrapped);
   if (eqIdx <= 0) return null;
@@ -1081,9 +1109,10 @@ function tokenize(
       const start = i;
       while (i < input.length && /[0-9.]/.test(input[i])) i++;
       if (input[i] === 'e' || input[i] === 'E') {
-        if (/[0-9+-]/.test(input[i + 1] ?? '')) {
-          i++;
-          if (input[i] === '+' || input[i] === '-') i++;
+        const signCh = input[i + 1];
+        const expDigitIdx = signCh === '+' || signCh === '-' ? i + 2 : i + 1;
+        if (/[0-9]/.test(input[expDigitIdx] ?? '')) {
+          i = expDigitIdx;
           while (i < input.length && /[0-9]/.test(input[i])) i++;
         }
       }
@@ -1239,8 +1268,12 @@ function tokenize(
           ((curr.value === 'z' || curr.value === 'u' || curr.value === 'v') &&
             !resolveUserFunction(curr.value, userFunctions)));
       const isFnCall = curr.type === 'id' && next.type === 'lparen' && !isDataVar;
-      if (!isFnCall) {
-        out.push({ type: 'op', value: '*', pos: curr.pos });
+      const isPrefixFnArg =
+        curr.type === 'id' &&
+        UNARY_PREFIX_FUNCTIONS.has(curr.value.toLowerCase()) &&
+        (next.type === 'num' || next.type === 'id' || next.type === 'lparen');
+      if (!isFnCall && !isPrefixFnArg) {
+        out.push({ type: 'op', value: '*', pos: curr.pos, implicit: true });
       }
     }
   }
@@ -1748,6 +1781,24 @@ export function parseLatexToMathJson(
       return ['Piecewise', ...pwArgs];
     }
 
+    function parsePrefixFnArg(): MathJsonExpr {
+      let arg = parsePower();
+      while (peek()?.type === 'op' && peek()!.value === '*' && peek()!.implicit) {
+        const afterMul = tokens[pos + 1];
+        if (
+          afterMul &&
+          afterMul.type === 'id' &&
+          UNARY_PREFIX_FUNCTIONS.has(afterMul.value.toLowerCase())
+        ) {
+          break;
+        }
+        consume();
+        const factor = parsePower();
+        arg = ['Multiply', arg, factor];
+      }
+      return arg;
+    }
+
     function parsePrimary(): MathJsonExpr {
       const tok = peek();
       if (!tok) {
@@ -1806,6 +1857,18 @@ export function parseLatexToMathJson(
           }
           consume(); // ')'
           return resolveFunctionCall(name, args);
+        }
+        // Implicit-argument unary prefix math function: e.g. `sin t`, `cos 2t`, `ln t`, `sin -t`
+        if (
+          UNARY_PREFIX_FUNCTIONS.has(name.toLowerCase()) &&
+          peek() &&
+          (peek()!.type === 'num' ||
+            peek()!.type === 'id' ||
+            peek()!.type === 'lparen' ||
+            (peek()!.type === 'op' && (peek()!.value === '+' || peek()!.value === '-')))
+        ) {
+          const arg = parsePrefixFnArg();
+          return resolveFunctionCall(name, [arg]);
         }
         if (name === 'e') return 'ExponentialE';
         if (name === 'pi') return 'Pi';
@@ -1901,6 +1964,12 @@ export function formatExpressionForKatex(rawLatex: string): string {
 
   // Escape unescaped piecewise/conditional `{ ... }` blocks (containing <, >, \le, \ge, <=, >=, :, or !=)
   s = s.replace(/(?<![\\^_a-zA-Z])\{([^{}]*(?:<=|>=|!=|<|>|:|\\le|\\ge|\\leq|\\geq|\\ne|\\neq)[^{}]*)\}/g, '\\left\\{$1\\right\\}');
+
+  // Format standalone scientific notation literals (e.g. 1e-6, 2.5E+4) so KaTeX renders `1 \times 10^{-6}`
+  s = s.replace(
+    /(?<![a-zA-Z0-9_.\\])(\d+(?:\.\d+)?)[eE]([+-]?\d+)(?![a-zA-Z0-9_])/g,
+    '$1 \\times 10^{$2}'
+  );
 
   // Convert ASCII relational & multiplication operators for clean mathematical typography
   s = s

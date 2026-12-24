@@ -337,5 +337,6 @@
   "math3d_badge_curve": "Đường cong 3D",
   "math3d_badge_implicit": "Mặt ẩn 3D",
   "math3d_badge_point": "Điểm 3D",
-  "math3d_badge_vector": "Vector 3D"
+  "math3d_badge_vector": "Vector 3D",
+  "math3d_partial_deriv_tooltip": "Bật/tắt đạo hàm riêng ∂z/∂x, ∂z/∂y"
 }

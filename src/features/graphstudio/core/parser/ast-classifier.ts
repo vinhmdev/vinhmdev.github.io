@@ -393,6 +393,200 @@ const DEFAULT_POSITIVE_SCALAR_SYMBOLS = new Set([
   'delta',
 ]);
 
+const CANONICAL_CURVE_PARAMS = new Set(['t', 's', 'u', 'theta']);
+
+const DOMAIN_CMP_HEADS = new Set(['Less', 'LessEqual', 'Greater', 'GreaterEqual']);
+
+function evalConstantMathJson(node: MathJsonExpr): number | null {
+  if (typeof node === 'number') return Number.isFinite(node) ? node : null;
+  if (typeof node === 'string') {
+    if (node === 'Pi') return Math.PI;
+    if (node === 'ExponentialE') return Math.E;
+    return null;
+  }
+  if (!Array.isArray(node)) return null;
+  const [head, ...args] = node;
+  const vals = args.map(evalConstantMathJson);
+  if (vals.some((v) => v === null)) return null;
+  const nums = vals as number[];
+  switch (head) {
+    case 'Negate':
+      return -nums[0];
+    case 'Add':
+      return nums[0] + nums[1];
+    case 'Subtract':
+      return nums[0] - nums[1];
+    case 'Multiply':
+      return nums[0] * nums[1];
+    case 'Divide':
+      return nums[1] !== 0 ? nums[0] / nums[1] : null;
+    case 'Power': {
+      const p = Math.pow(nums[0], nums[1]);
+      return Number.isFinite(p) ? p : null;
+    }
+    case 'Sqrt': {
+      const sq = nums[0] >= 0 ? Math.sqrt(nums[0]) : NaN;
+      return Number.isFinite(sq) ? sq : null;
+    }
+    case 'Abs':
+      return Math.abs(nums[0]);
+    case 'Sin':
+      return Math.sin(nums[0]);
+    case 'Cos':
+      return Math.cos(nums[0]);
+    case 'Tan': {
+      const tv = Math.tan(nums[0]);
+      return Number.isFinite(tv) ? tv : null;
+    }
+    case 'Exp': {
+      const ev = Math.exp(nums[0]);
+      return Number.isFinite(ev) ? ev : null;
+    }
+    case 'Ln':
+      return nums[0] > 0 ? Math.log(nums[0]) : null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Unwraps domain restrictions attached to a 3D tuple expression from either:
+ * - Custom parser: `['Multiply', tupleExpr, ['Piecewise', cond, 1]]` (or reversed / chained)
+ * - Cortex `When`: `['Piecewise', cond, tupleExpr]`
+ */
+function unwrapTupleDomainRestriction(expr: MathJsonExpr): {
+  coreExpr: MathJsonExpr;
+  domainCondition?: MathJsonExpr;
+} {
+  const conds: MathJsonExpr[] = [];
+  let cur: MathJsonExpr = expr;
+
+  for (let iter = 0; iter < 8; iter++) {
+    if (!Array.isArray(cur)) break;
+    if (
+      cur[0] === 'Piecewise' &&
+      cur.length === 3 &&
+      Array.isArray(cur[2]) &&
+      (cur[2][0] === 'Tuple' || cur[2][0] === 'Vector3D')
+    ) {
+      conds.push(cur[1]);
+      cur = cur[2];
+      continue;
+    }
+    if (cur[0] === 'Multiply' && cur.length === 3) {
+      const [, a, b] = cur;
+      const isFlagPiecewise = (n: MathJsonExpr): n is ['Piecewise', MathJsonExpr, 1] =>
+        Array.isArray(n) && n[0] === 'Piecewise' && n.length === 3 && n[2] === 1;
+      if (isFlagPiecewise(b)) {
+        conds.push(b[1]);
+        cur = a;
+        continue;
+      }
+      if (isFlagPiecewise(a)) {
+        conds.push(a[1]);
+        cur = b;
+        continue;
+      }
+    }
+    break;
+  }
+
+  if (conds.length === 0) {
+    return { coreExpr: expr };
+  }
+  if (
+    !Array.isArray(cur) ||
+    (cur[0] !== 'Tuple' && cur[0] !== 'Vector3D')
+  ) {
+    return { coreExpr: expr };
+  }
+  const domainCondition: MathJsonExpr =
+    conds.length === 1 ? conds[0] : ['And', ...conds];
+  return { coreExpr: cur, domainCondition };
+}
+
+interface ExtractedParamDomain {
+  range?: [number, number];
+  strictMin: boolean;
+  strictMax: boolean;
+  errorMessage?: string;
+}
+
+function extractParamDomainBounds(
+  cond: MathJsonExpr,
+  varName: string
+): ExtractedParamDomain {
+  let minVal = Number.NEGATIVE_INFINITY;
+  let maxVal = Number.POSITIVE_INFINITY;
+  let strictMin = false;
+  let strictMax = false;
+  let sawMin = false;
+  let sawMax = false;
+
+  const updateLower = (val: number, strict: boolean): void => {
+    if (!sawMin || val > minVal || (val === minVal && strict)) {
+      minVal = val;
+      strictMin = strict;
+      sawMin = true;
+    }
+  };
+  const updateUpper = (val: number, strict: boolean): void => {
+    if (!sawMax || val < maxVal || (val === maxVal && strict)) {
+      maxVal = val;
+      strictMax = strict;
+      sawMax = true;
+    }
+  };
+
+  const visit = (node: MathJsonExpr): void => {
+    if (!Array.isArray(node)) return;
+    if (node[0] === 'And') {
+      for (let i = 1; i < node.length; i++) visit(node[i]);
+      return;
+    }
+    if (!DOMAIN_CMP_HEADS.has(node[0]) || node.length !== 3) return;
+    const [head, lhs, rhs] = node;
+    const isStrict = head === 'Less' || head === 'Greater';
+    const isLess = head === 'Less' || head === 'LessEqual';
+
+    if (lhs === varName) {
+      const c = evalConstantMathJson(rhs);
+      if (c !== null) {
+        if (isLess) updateUpper(c, isStrict);
+        else updateLower(c, isStrict);
+      }
+    } else if (rhs === varName) {
+      const c = evalConstantMathJson(lhs);
+      if (c !== null) {
+        if (isLess) updateLower(c, isStrict);
+        else updateUpper(c, isStrict);
+      }
+    }
+  };
+
+  visit(cond);
+
+  if (sawMin && sawMax) {
+    if (minVal > maxVal) {
+      return {
+        strictMin,
+        strictMax,
+        errorMessage: `Invalid domain: lower bound (${minVal}) exceeds upper bound (${maxVal}) for '${varName}'`,
+      };
+    }
+    if (minVal === maxVal && (strictMin || strictMax)) {
+      return {
+        strictMin,
+        strictMax,
+        errorMessage: `Empty domain: strict bounds leave no valid values for '${varName}'`,
+      };
+    }
+    return { range: [minVal, maxVal], strictMin, strictMax };
+  }
+
+  return { strictMin, strictMax };
+}
+
 export interface ClassifyExpressionOptions {
   /** When true (e.g. active 3D Math viewport), bare f(x, y) and F(x, y) = 0 infer 3D plots */
   prefer3D?: boolean;
@@ -494,8 +688,10 @@ export function classifyLatexExpression(
     }
   }
 
+  const { coreExpr: unwrappedExpr, domainCondition } = unwrapTupleDomainRestriction(parsed.expr);
+
   const rawLeafSyms = new Set<string>();
-  collectLeafSymbols(parsed.expr, rawLeafSyms);
+  collectLeafSymbols(unwrappedExpr, rawLeafSyms);
 
   // Detect 3D plot kinds (vector_3d, parametric_surface_3d, parametric_curve_3d, point_3d, implicit_3d, explicit_3d)
   let plotKind: MathExprPlotKind = 'curve_2d';
@@ -503,30 +699,33 @@ export function classifyLatexExpression(
   let isVector3D = false;
   let explicitIndepVars: string[] | null = null;
   let tupleComponents: MathJsonExpr[] | undefined;
-  let exprForStabilize: MathJsonExpr = parsed.expr;
+  let exprForStabilize: MathJsonExpr = unwrappedExpr;
+  let domainRange: [number, number] | undefined;
+  let domainStrictMin: boolean | undefined;
+  let domainStrictMax: boolean | undefined;
 
   if (
-    Array.isArray(parsed.expr) &&
-    parsed.expr[0] === 'Vector3D' &&
-    parsed.expr.length === 4
+    Array.isArray(unwrappedExpr) &&
+    unwrappedExpr[0] === 'Vector3D' &&
+    unwrappedExpr.length === 4
   ) {
     plotKind = 'vector_3d';
     isVector3D = true;
     explicitIndepVars = [];
     tupleComponents = [
-      applyStabilityPass(parsed.expr[1], { unlockedSymbols: effectiveUnlocked }),
-      applyStabilityPass(parsed.expr[2], { unlockedSymbols: effectiveUnlocked }),
-      applyStabilityPass(parsed.expr[3], { unlockedSymbols: effectiveUnlocked }),
+      applyStabilityPass(unwrappedExpr[1], { unlockedSymbols: effectiveUnlocked }),
+      applyStabilityPass(unwrappedExpr[2], { unlockedSymbols: effectiveUnlocked }),
+      applyStabilityPass(unwrappedExpr[3], { unlockedSymbols: effectiveUnlocked }),
     ];
   } else if (
-    Array.isArray(parsed.expr) &&
-    parsed.expr[0] === 'Tuple' &&
-    parsed.expr.length === 4
+    Array.isArray(unwrappedExpr) &&
+    unwrappedExpr[0] === 'Tuple' &&
+    unwrappedExpr.length === 4
   ) {
     tupleComponents = [
-      applyStabilityPass(parsed.expr[1], { unlockedSymbols: effectiveUnlocked }),
-      applyStabilityPass(parsed.expr[2], { unlockedSymbols: effectiveUnlocked }),
-      applyStabilityPass(parsed.expr[3], { unlockedSymbols: effectiveUnlocked }),
+      applyStabilityPass(unwrappedExpr[1], { unlockedSymbols: effectiveUnlocked }),
+      applyStabilityPass(unwrappedExpr[2], { unlockedSymbols: effectiveUnlocked }),
+      applyStabilityPass(unwrappedExpr[3], { unlockedSymbols: effectiveUnlocked }),
     ];
     if (parsed.isVectorAssignment) {
       plotKind = 'vector_3d';
@@ -544,36 +743,53 @@ export function classifyLatexExpression(
     } else if (formalParams.length === 1) {
       plotKind = 'parametric_curve_3d';
       explicitIndepVars = [formalParams[0]];
-    } else if (rawLeafSyms.has('t')) {
-      plotKind = 'parametric_curve_3d';
-      explicitIndepVars = ['t'];
-    } else if (rawLeafSyms.has('u')) {
-      plotKind = 'parametric_curve_3d';
-      explicitIndepVars = ['u'];
-    } else if (rawLeafSyms.has('theta')) {
-      plotKind = 'parametric_curve_3d';
-      explicitIndepVars = ['theta'];
     } else {
-      plotKind = 'point_3d';
-      explicitIndepVars = [];
+      const canonicalParam = Array.from(CANONICAL_CURVE_PARAMS).find(
+        (cand) =>
+          rawLeafSyms.has(cand) &&
+          overrides[cand] !== 'param' &&
+          overrides[cand] !== 'hyperparam'
+      );
+      if (canonicalParam) {
+        plotKind = 'parametric_curve_3d';
+        explicitIndepVars = [canonicalParam];
+      } else if (!parsed.signature) {
+        // Bare 3D tuple with exactly 1 free variable (e.g. `(cos(k), sin(k), k)`) -> parametric curve
+        const freeVars = Array.from(rawLeafSyms).filter(
+          (sym) =>
+            !LOCKED_CONSTANTS.has(sym) &&
+            overrides[sym] !== 'param' &&
+            overrides[sym] !== 'hyperparam'
+        );
+        if (freeVars.length === 1) {
+          plotKind = 'parametric_curve_3d';
+          explicitIndepVars = [freeVars[0]];
+        } else {
+          plotKind = 'point_3d';
+          explicitIndepVars = [];
+        }
+      } else {
+        plotKind = 'point_3d';
+        explicitIndepVars = [];
+      }
     }
   } else if (
-    Array.isArray(parsed.expr) &&
-    parsed.expr[0] === 'Equal' &&
-    parsed.expr.length === 3
+    Array.isArray(unwrappedExpr) &&
+    unwrappedExpr[0] === 'Equal' &&
+    unwrappedExpr.length === 3
   ) {
     const hasSpatialImplicit =
       (rawLeafSyms.has('z') &&
         (rawLeafSyms.has('x') ||
           rawLeafSyms.has('y') ||
-          Array.isArray(parsed.expr[1]) ||
-          Array.isArray(parsed.expr[2]))) ||
+          Array.isArray(unwrappedExpr[1]) ||
+          Array.isArray(unwrappedExpr[2]))) ||
       (options?.prefer3D === true && rawLeafSyms.has('x') && rawLeafSyms.has('y'));
     if (hasSpatialImplicit) {
       plotKind = 'implicit_3d';
       isImplicitRelation = true;
       explicitIndepVars = ['x', 'y', 'z'];
-      exprForStabilize = ['Subtract', parsed.expr[1], parsed.expr[2]];
+      exprForStabilize = ['Subtract', unwrappedExpr[1], unwrappedExpr[2]];
     }
   } else {
     const isExplicitZ =
@@ -591,6 +807,32 @@ export function classifyLatexExpression(
       plotKind = 'explicit_3d';
       explicitIndepVars = ['x', 'y'];
     }
+  }
+
+  // Extract & validate domain restriction bounds for parametric 3D curves (e.g. `{0 <= t <= 20}`)
+  if (domainCondition && plotKind === 'parametric_curve_3d' && explicitIndepVars?.length === 1) {
+    const extracted = extractParamDomainBounds(domainCondition, explicitIndepVars[0]);
+    if (extracted.errorMessage) {
+      return {
+        rawLatex,
+        valid: false,
+        errorMessage: extracted.errorMessage,
+        expr: parsed.expr,
+        stabilizedExpr: exprForStabilize,
+        symbols: [],
+        primaryVar: explicitIndepVars[0],
+        isImplicitRelation: false,
+        signature: parsed.signature,
+        plotKind,
+        independentVars: explicitIndepVars,
+        domainCondition,
+      };
+    }
+    if (extracted.range) {
+      domainRange = extracted.range;
+    }
+    if (extracted.strictMin) domainStrictMin = true;
+    if (extracted.strictMax) domainStrictMax = true;
   }
 
   const stabilizedExpr = applyStabilityPass(exprForStabilize, {
@@ -868,6 +1110,10 @@ export function classifyLatexExpression(
     independentVars,
     ...(tupleComponents ? { tupleComponents } : {}),
     ...(isVector3D ? { isVector3D: true } : {}),
+    ...(domainRange ? { domainRange } : {}),
+    ...(domainStrictMin ? { domainStrictMin: true } : {}),
+    ...(domainStrictMax ? { domainStrictMax: true } : {}),
+    ...(domainCondition ? { domainCondition } : {}),
   };
 }
 
