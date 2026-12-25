@@ -28,8 +28,8 @@ import { createSurfaceShaderMaterial } from './surface-shader';
 import {
   cleanLatexSymbolForCanvas,
   computeCameraPreset,
+  computeDefaultCamera3D,
   createSceneTransform,
-  DEFAULT_CAMERA_3D,
   mathDeltaToSceneThree,
   mathToSceneThree,
   NORM_SCENE_EXTENT,
@@ -110,16 +110,53 @@ declare global {
   }
 }
 
-function hashTypedBytes(seed: number, arr?: ArrayBufferView): number {
+export function hashTypedBytes(seed: number, arr?: ArrayBufferView): number {
   let h = seed >>> 0;
   if (!arr || arr.byteLength === 0) return h;
+  h = Math.imul(h ^ arr.byteLength, 0x01000193) >>> 0;
+
+  const u32Count = arr.byteLength >>> 2;
+  if (u32Count > 0) {
+    const u32 = new Uint32Array(
+      arr.buffer,
+      arr.byteOffset,
+      arr.byteOffset % 4 === 0 ? u32Count : 0
+    );
+    if (u32.length > 0) {
+      let step = 1;
+      if (arr.byteLength > 131072) {
+        step = Math.max(1, Math.floor(u32.length / 4096));
+        if (step % 3 === 0) step += 1;
+      }
+      for (let i = 0; i < u32.length; i += step) {
+        h = Math.imul(h ^ u32[i], 0x01000193) >>> 0;
+      }
+      if (step > 1) {
+        for (let i = Math.max(0, u32.length - 12); i < u32.length; i++) {
+          h = Math.imul(h ^ u32[i], 0x01000193) >>> 0;
+        }
+      }
+      const remStart = u32.length * 4;
+      if (remStart < arr.byteLength) {
+        const u8 = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+        for (let i = remStart; i < u8.length; i++) {
+          h = Math.imul(h ^ u8[i], 0x01000193) >>> 0;
+        }
+      }
+      return h >>> 0;
+    }
+  }
+
+  // Fallback for unaligned byte offsets
   const u8 = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
-  const step = u8.byteLength > 4096 ? Math.floor(u8.byteLength / 2048) : 1;
-  h = Math.imul(h ^ u8.byteLength, 0x01000193) >>> 0;
+  let step = 1;
+  if (u8.byteLength > 131072) {
+    step = Math.max(1, Math.floor(u8.byteLength / 4096));
+    if (step % 3 === 0) step += 1;
+  }
   for (let i = 0; i < u8.byteLength; i += step) {
     h = Math.imul(h ^ u8[i], 0x01000193) >>> 0;
   }
-  // Always fold tail bytes so small edits at the end bust the hash
   if (step > 1) {
     for (let i = Math.max(0, u8.byteLength - 32); i < u8.byteLength; i++) {
       h = Math.imul(h ^ u8[i], 0x01000193) >>> 0;
@@ -203,7 +240,7 @@ export function createMath3DEngine(
   dirLight.position.set(12, 18, 10);
   scene.add(ambientLight, dirLight);
 
-  const initialCam = options.camera ?? DEFAULT_CAMERA_3D;
+  const initialCam = options.camera ?? computeDefaultCamera3D(bounds, projectionMode);
   const initPos = mathToSceneThree(...initialCam.position, sceneXf);
   const initTarget = mathToSceneThree(...initialCam.target, sceneXf);
 
@@ -613,7 +650,7 @@ export function createMath3DEngine(
         const mx = x + ox;
         const my = y + oy;
         const mz = z + oz;
-        const tp = mathDeltaToSceneThree(mx - cx, my - cy, mz - cz, sceneXf);
+        const tp = mathDeltaToSceneThree(x + (ox - cx), y + (oy - cy), z + (oz - cz), sceneXf);
         tp[1] += liftBiasY;
         if (!hasFirst) {
           firstTx = tp[0];
@@ -906,12 +943,10 @@ export function createMath3DEngine(
       }) ?? validHits[0];
 
     const meta = priorityHit.object.userData as ProbeTargetMeta;
-    const mPos = sceneThreeToMath(
-      priorityHit.point.x,
-      priorityHit.point.y,
-      priorityHit.point.z,
-      sceneXf
-    );
+    const hitPt =
+      (priorityHit as THREE.Intersection & { pointOnLine?: THREE.Vector3 }).pointOnLine ??
+      priorityHit.point;
+    const mPos = sceneThreeToMath(hitPt.x, hitPt.y, hitPt.z, sceneXf);
 
     if (meta.targetKind === 'curve') {
       const numPts = meta.mathPoints.length / 3;
@@ -1231,6 +1266,19 @@ export function createMath3DEngine(
       syncCameraPlanes();
       controls.update();
       needsRender = true;
+    },
+
+    getCamera(): Math3DCameraState {
+      return {
+        position: sceneThreeToMath(
+          activeCamera.position.x,
+          activeCamera.position.y,
+          activeCamera.position.z,
+          sceneXf
+        ),
+        target: sceneThreeToMath(controls.target.x, controls.target.y, controls.target.z, sceneXf),
+        projection: projectionMode,
+      };
     },
 
     setViewPreset(preset: Math3DViewPreset) {

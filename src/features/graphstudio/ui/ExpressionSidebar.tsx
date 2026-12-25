@@ -1436,6 +1436,7 @@ export function ExpressionSidebar({
             const curWire = activeStyleExpr.showWireframe !== false;
             const curRangeU: [number, number] =
               activeStyleExpr.paramRange ??
+              styleClassified.domainRange ??
               (spk === 'parametric_curve_3d' ? [0, 4 * Math.PI] : [0, 2 * Math.PI]);
             const curRangeV: [number, number] = activeStyleExpr.paramRangeV ?? [0, 2 * Math.PI];
 

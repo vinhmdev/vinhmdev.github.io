@@ -7,6 +7,7 @@
 import type { JSX, RefObject } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
+  computeDefaultCamera3D,
   DEFAULT_CAMERA_3D,
   DEFAULT_VIEWPORT_3D,
   type Math3DEngineController,
@@ -53,7 +54,7 @@ export function Math3DViewport({
   // initializes the Three.js engine with the freshest packets, dimensions, and flags.
   const latestRef = useRef({
     bounds,
-    camera: graph.camera3D ?? DEFAULT_CAMERA_3D,
+    camera: graph.camera3D ?? computeDefaultCamera3D(bounds, projection),
     isDark,
     showAxes,
     showBox,
@@ -69,7 +70,7 @@ export function Math3DViewport({
   });
   latestRef.current = {
     bounds,
-    camera: graph.camera3D ?? DEFAULT_CAMERA_3D,
+    camera: graph.camera3D ?? computeDefaultCamera3D(bounds, projection),
     isDark,
     showAxes,
     showBox,
@@ -193,7 +194,10 @@ export function Math3DViewport({
 
   const handleToggleProjection = (): void => {
     const nextProj = projection === 'perspective' ? 'orthographic' : 'perspective';
-    const cur = graph.camera3D ?? DEFAULT_CAMERA_3D;
+    const cur =
+      engineRef.current?.getCamera() ??
+      graph.camera3D ??
+      computeDefaultCamera3D(bounds, projection);
     storeState.setCamera3D({ ...cur, projection: nextProj });
   };
 

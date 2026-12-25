@@ -137,6 +137,18 @@ export function threeToMath(tx: number, ty: number, tz: number): [number, number
   return [tx, tz === 0 ? 0 : -tz, ty];
 }
 
+export function computeDefaultCamera3D(
+  bounds: Viewport3DBounds,
+  projection: 'perspective' | 'orthographic' = 'perspective'
+): Math3DCameraState {
+  const iso = computeCameraPreset('iso', bounds);
+  return {
+    position: iso.position,
+    target: iso.target,
+    projection,
+  };
+}
+
 export function computeCameraPreset(
   preset: Math3DViewPreset,
   bounds: Viewport3DBounds
@@ -195,6 +207,7 @@ export interface Math3DEngineController {
   setFlags(flags: Math3DSceneFlags): void;
   setProjection(projection: 'perspective' | 'orthographic'): void;
   setCamera(cam: Math3DCameraState): void;
+  getCamera(): Math3DCameraState;
   setViewPreset(preset: Math3DViewPreset): void;
   setLastComputeMs?(ms: number): void;
   clearProbe(): void;

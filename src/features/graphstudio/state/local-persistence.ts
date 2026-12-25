@@ -7,6 +7,7 @@ import type { GraphStateV2 } from '../types/state';
 
 export const STORAGE_KEY_V2 = 'graphstudio_state_v2';
 export const MANUAL_SAVE_STORAGE_KEY_V2 = 'graphstudio_manual_save_v2';
+export const MANUAL_SAVE_MIGRATED_KEY_V2 = 'graphstudio_manual_migrated_v2';
 
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -80,6 +81,29 @@ export function loadManualSnapshotFromLocalStorage(): GraphStateV2 | null {
 
 export function clearManualSnapshotFromLocalStorage(): boolean {
   return removeSnapshot(MANUAL_SAVE_STORAGE_KEY_V2);
+}
+
+/**
+ * One-time backward-compatibility migration for pre-DEF-01 users: if the dedicated
+ * manual save key is missing and the migration flag has not been set, copies any
+ * non-empty legacy auto-save snapshot from `STORAGE_KEY_V2` to `MANUAL_SAVE_STORAGE_KEY_V2`.
+ */
+export function migrateLegacyManualSaveOnce(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    if (localStorage.getItem(MANUAL_SAVE_MIGRATED_KEY_V2) === '1') return false;
+    let migrated = false;
+    if (localStorage.getItem(MANUAL_SAVE_STORAGE_KEY_V2) === null) {
+      const legacy = readSnapshot(STORAGE_KEY_V2);
+      if (legacy && (legacy.expressions.length > 0 || legacy.activeTemplateId !== 'T-00')) {
+        migrated = writeSnapshot(MANUAL_SAVE_STORAGE_KEY_V2, legacy);
+      }
+    }
+    localStorage.setItem(MANUAL_SAVE_MIGRATED_KEY_V2, '1');
+    return migrated;
+  } catch {
+    return false;
+  }
 }
 
 export function exportStateAsJsonString(state: GraphStateV2): string {

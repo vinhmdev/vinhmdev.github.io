@@ -51,6 +51,7 @@ import { t } from '../scripts/i18n-client';
 import {
   computeAutoFitBounds3D,
   computeCameraPreset,
+  computeDefaultCamera3D,
   DEFAULT_VIEWPORT_3D,
 } from '../renderers/math3d/three-types';
 import { Math3DViewport } from './Math3DViewport';
@@ -652,6 +653,9 @@ export function DualViewportPanel({
         else next.zMin = next.zMax - minGap;
       }
       storeState.setViewport3D(next);
+      storeState.setCamera3D(
+        computeDefaultCamera3D(next, graph.camera3D?.projection ?? 'perspective')
+      );
     };
 
     return (

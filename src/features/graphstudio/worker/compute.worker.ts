@@ -68,6 +68,7 @@ const DEFAULT_VIEWPORT_3D: Viewport3DBounds = {
 };
 
 interface CachedExpressionEntry {
+  cacheKey: string;
   latex: string;
   valid: boolean;
   errorMessage?: string;
@@ -87,6 +88,7 @@ interface CachedExpressionEntry {
   firstDerivLatex?: string;
   secondDerivLatex?: string;
   paramNames?: string[];
+  allSliderParamNames?: string[];
   paramGradKernels?: Record<string, (x: number, params: Record<string, number>) => number>;
   defaultParamBounds?: Record<
     string,
@@ -232,6 +234,7 @@ function getOrCompileExpression(
   );
   if (!classified.valid) {
     const invalidEntry: CachedExpressionEntry = {
+      cacheKey,
       latex,
       valid: false,
       errorMessage: classified.errorMessage ?? 'Invalid expression',
@@ -298,6 +301,7 @@ function getOrCompileExpression(
     }
   } catch (err) {
     const invalidEntry: CachedExpressionEntry = {
+      cacheKey,
       latex,
       valid: false,
       errorMessage: err instanceof Error ? err.message : 'Expression compilation error',
@@ -309,6 +313,9 @@ function getOrCompileExpression(
   const paramNames = classified.symbols
     .filter((s) => s.role === 'param')
     .map((s) => s.name);
+  const allSliderParamNames = classified.symbols
+    .filter((s) => s.role === 'param' || s.role === 'hyperparam')
+    .map((s) => s.name);
   const isCustomPredictor =
     plotKind === 'curve_2d' &&
     (paramNames.length > 2 ||
@@ -317,11 +324,15 @@ function getOrCompileExpression(
   const paramGradKernels: Record<string, (x: number, params: Record<string, number>) => number> = {};
   if (isCustomPredictor && paramNames.length > 0 && kernel) {
     for (const pName of paramNames) {
-      const dParamAst = symbolicDiff(classified.stabilizedExpr, pName);
-      const pKernel = compileJet2Kernel(dParamAst, classified.primaryVar, {
-        unlockedSymbols,
-      });
-      paramGradKernels[pName] = pKernel.evalScalar;
+      try {
+        const dParamAst = symbolicDiff(classified.stabilizedExpr, pName);
+        const pKernel = compileJet2Kernel(dParamAst, classified.primaryVar, {
+          unlockedSymbols,
+        });
+        paramGradKernels[pName] = pKernel.evalScalar;
+      } catch {
+        // Safely omit gradient kernel when symbolic diff exceeds AST node/depth limits
+      }
     }
   }
 
@@ -340,6 +351,7 @@ function getOrCompileExpression(
   }
 
   const entry: CachedExpressionEntry = {
+    cacheKey,
     latex,
     valid: true,
     primaryVar: classified.primaryVar,
@@ -358,6 +370,7 @@ function getOrCompileExpression(
     firstDerivLatex,
     secondDerivLatex,
     paramNames,
+    allSliderParamNames,
     paramGradKernels,
     defaultParamBounds,
     isCustomPredictor,
@@ -592,8 +605,9 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
         });
       } else if (plotKind === 'parametric_curve_3d' && compiled.tuple3DKernels) {
         const [kx, ky, kz] = compiled.tuple3DKernels;
+        const hasExplicitOverride = item.paramRange !== undefined;
         const tRange: [number, number] =
-          compiled.domainRange ?? item.paramRange ?? [0, 4 * Math.PI];
+          item.paramRange ?? compiled.domainRange ?? [0, 4 * Math.PI];
         if (tRange[0] > tRange[1]) {
           math3DPackets.push({
             kind: 'error',
@@ -613,7 +627,8 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
           const seedSegments = req.interactive ? 64 : denseScene ? 64 : 128;
           const maxDepth = req.interactive ? 4 : 6;
           const maxPoints = req.interactive ? 1024 : 4096;
-          const curveCacheKey = `${item.latex}|${fnCacheTag}|${tRange[0]},${tRange[1]}|${bounds3D.xMin},${bounds3D.xMax},${bounds3D.yMin},${bounds3D.yMax},${bounds3D.zMin},${bounds3D.zMax}|${seedSegments},${maxDepth},${maxPoints}|${getParamFingerprint(compiled.paramNames, req.paramValues)}`;
+          const applyInlineGuard = !hasExplicitOverride;
+          const curveCacheKey = `${compiled.cacheKey}|${applyInlineGuard ? 1 : 0}|${tRange[0]},${tRange[1]}|${bounds3D.xMin},${bounds3D.xMax},${bounds3D.yMin},${bounds3D.yMax},${bounds3D.zMin},${bounds3D.zMax}|${seedSegments},${maxDepth},${maxPoints}|${getParamFingerprint(compiled.allSliderParamNames, req.paramValues)}`;
           let sampled = curve3DResultCache.get(curveCacheKey);
           if (sampled) {
             curve3DResultCache.delete(curveCacheKey);
@@ -630,11 +645,12 @@ export function executeComputeJob(req: ComputeJobRequest): ComputeJobResponse {
                 maxDepth,
                 maxPoints,
                 seedSegments,
-                domainPredicate: compiled.domainCondKernel
-                  ? (tVal) => compiled.domainCondKernel!.eval1(tVal, req.paramValues) > 0.5
-                  : undefined,
-                strictMin: compiled.domainStrictMin,
-                strictMax: compiled.domainStrictMax,
+                domainPredicate:
+                  applyInlineGuard && compiled.domainCondKernel
+                    ? (tVal) => compiled.domainCondKernel!.eval1(tVal, req.paramValues) > 0.5
+                    : undefined,
+                strictMin: applyInlineGuard ? compiled.domainStrictMin : undefined,
+                strictMax: applyInlineGuard ? compiled.domainStrictMax : undefined,
                 originOffset,
               }
             );

@@ -185,13 +185,13 @@ export function buildAxesAndBoxGroup(opts: {
 
     // XY plane (z = gridZ)
     const vertsXY: number[] = [];
-    for (let x = startX; x <= xMax + epsX; x += stepX) {
+    for (let x = startX, k = 0; x <= xMax + epsX && k < 64; x += stepX, k++) {
       const a = mathToSceneThree(x, yMin, gridZ, xf);
       const b = mathToSceneThree(x, yMax, gridZ, xf);
       vertsXY.push(a[0], a[1], a[2], b[0], b[1], b[2]);
     }
     const startY = Math.ceil(yMin / stepY) * stepY;
-    for (let y = startY; y <= yMax + epsY; y += stepY) {
+    for (let y = startY, k = 0; y <= yMax + epsY && k < 64; y += stepY, k++) {
       const a = mathToSceneThree(xMin, y, gridZ, xf);
       const b = mathToSceneThree(xMax, y, gridZ, xf);
       vertsXY.push(a[0], a[1], a[2], b[0], b[1], b[2]);
@@ -200,13 +200,13 @@ export function buildAxesAndBoxGroup(opts: {
 
     // XZ plane (y = gridY)
     const vertsXZ: number[] = [];
-    for (let x = startX; x <= xMax + epsX; x += stepX) {
+    for (let x = startX, k = 0; x <= xMax + epsX && k < 64; x += stepX, k++) {
       const a = mathToSceneThree(x, gridY, zMin, xf);
       const b = mathToSceneThree(x, gridY, zMax, xf);
       vertsXZ.push(a[0], a[1], a[2], b[0], b[1], b[2]);
     }
     const startZ = Math.ceil(zMin / stepZ) * stepZ;
-    for (let z = startZ; z <= zMax + epsZ; z += stepZ) {
+    for (let z = startZ, k = 0; z <= zMax + epsZ && k < 64; z += stepZ, k++) {
       if (Math.abs(z - gridZ) < epsZ) continue;
       const a = mathToSceneThree(xMin, gridY, z, xf);
       const b = mathToSceneThree(xMax, gridY, z, xf);
@@ -302,21 +302,21 @@ export function buildAxesAndBoxGroup(opts: {
     const epsY = stepY * 1e-4;
     const epsZ = stepZ * 1e-4;
 
-    for (let x = Math.ceil(xMin / stepX) * stepX; x <= xMax + epsX; x += stepX) {
+    for (let x = Math.ceil(xMin / stepX) * stepX, k = 0; x <= xMax + epsX && k < 64; x += stepX, k++) {
       if (Math.abs(x) < xSpan * 1e-9) continue;
       const sp = createTextSprite(formatTickLabel(x, xSpan), tickColor, 28, tickScale);
       const p = mathToSceneThree(x, yMin, zMin, xf);
       sp.position.set(p[0], p[1], p[2] + off);
       group.add(sp);
     }
-    for (let y = Math.ceil(yMin / stepY) * stepY; y <= yMax + epsY; y += stepY) {
+    for (let y = Math.ceil(yMin / stepY) * stepY, k = 0; y <= yMax + epsY && k < 64; y += stepY, k++) {
       if (Math.abs(y) < ySpan * 1e-9) continue;
       const sp = createTextSprite(formatTickLabel(y, ySpan), tickColor, 28, tickScale);
       const p = mathToSceneThree(xMax, y, zMin, xf);
       sp.position.set(p[0] + off, p[1], p[2]);
       group.add(sp);
     }
-    for (let z = Math.ceil(zMin / stepZ) * stepZ; z <= zMax + epsZ; z += stepZ) {
+    for (let z = Math.ceil(zMin / stepZ) * stepZ, k = 0; z <= zMax + epsZ && k < 64; z += stepZ, k++) {
       if (Math.abs(z) < zSpan * 1e-9) continue;
       const sp = createTextSprite(formatTickLabel(z, zSpan), tickColor, 28, tickScale);
       const p = mathToSceneThree(xMin, yMin, z, xf);

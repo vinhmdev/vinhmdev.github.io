@@ -1787,8 +1787,9 @@ export function parseLatexToMathJson(
         const afterMul = tokens[pos + 1];
         if (
           afterMul &&
-          afterMul.type === 'id' &&
-          UNARY_PREFIX_FUNCTIONS.has(afterMul.value.toLowerCase())
+          (afterMul.type === 'lbrace' ||
+            (afterMul.type === 'id' &&
+              UNARY_PREFIX_FUNCTIONS.has(afterMul.value.toLowerCase())))
         ) {
           break;
         }

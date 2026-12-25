@@ -1,11 +1,17 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 
-const SCRATCH_SHOTS_DIR =
-  '/Users/vinh/Library/Application Support/orca/chat-scratch/151283f7dfc49380900a0afa7984e12d/screenshots';
-const DESKTOP_SHOT = `${SCRATCH_SHOTS_DIR}/graphstudio-3d-desktop.png`;
-const MOBILE_SHOT = `${SCRATCH_SHOTS_DIR}/graphstudio-3d-mobile-390x844.png`;
+function resolveScreenshotPath(testInfo: TestInfo, filename: string): string {
+  const customDir = process.env.PLAYWRIGHT_SCREENSHOT_DIR;
+  return customDir ? join(customDir, filename) : testInfo.outputPath(filename);
+}
+
+function encodeCompactUrlHash(payload: Record<string, unknown>): string {
+  const raw = deflateRawSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+  return `#v2.dr.${raw.toString('base64url')}`;
+}
 
 interface ErrorCollector {
   consoleErrors: string[];
@@ -509,11 +515,81 @@ test.describe('GraphStudio 3D Line P0–P2 E2E (SwiftShader WebGL)', () => {
     assertNoErrors(errs);
   });
 
-  test('captures verified desktop (1280x800) & mobile (390x844) screenshots with clean mobile card layout', async ({
+  test('keeps 3D curve visible at micro (1e-6) and far-origin (1e6) scales across load and Persp <-> Ortho (B3)', async ({
     page,
   }) => {
     const errs = attachErrorListeners(page);
-    mkdirSync(dirname(DESKTOP_SHOT), { recursive: true });
+    const scenarios = [
+      {
+        name: 'micro-1e-6',
+        latex: 'r(t) = (1e-6*cos(t), 1e-6*sin(t), 0.2e-6*t)',
+        v3: [-2e-6, 2e-6, -2e-6, 2e-6, -2e-6, 2e-6],
+      },
+      {
+        name: 'far-origin-1e6',
+        latex: 'r(t) = (1e6 + 2*cos(t), 1e6 + 2*sin(t), 0.3*t)',
+        v3: [999995, 1000005, 999995, 1000005, -5, 5],
+      },
+    ];
+
+    for (const sc of scenarios) {
+      const hash = encodeCompactUrlHash({
+        v: 2,
+        m: ['T-00', sc.name, 'inference', 'loss_surface', 'zero', 'mse', 'none', 1.5, 0, 1, 1, 1],
+        e: [['expr-1', sc.latex, '#f97316', 1, 'r(t)']],
+        s: [],
+        db: '',
+        vp: [-5, 5, -5, 5, -4, 4, -4, 4],
+        r: [-2.8, 2.6, 60, 60, 63, 'constant'],
+        gd: '3d',
+        v3: sc.v3,
+      });
+
+      await page.goto(`/graphstudio/${hash}`);
+      await waitFor3DEngine(page);
+      await page.waitForTimeout(300);
+      const perspStats = await scanCanvasOrangePixels(page);
+      expect(perspStats.orangeCount, `${sc.name} Persp`).toBeGreaterThan(50);
+
+      await page.locator('[data-testid="math3d-top-toolbar"] button', { hasText: 'Persp' }).click();
+      await expect(
+        page.locator('[data-testid="math3d-top-toolbar"] button', { hasText: 'Ortho' })
+      ).toBeVisible();
+      await page.waitForTimeout(300);
+      const orthoStats = await scanCanvasOrangePixels(page);
+      expect(orthoStats.orangeCount, `${sc.name} Ortho`).toBeGreaterThan(50);
+
+      await page.locator('[data-testid="math3d-top-toolbar"] button', { hasText: 'Ortho' }).click();
+      await expect(
+        page.locator('[data-testid="math3d-top-toolbar"] button', { hasText: 'Persp' })
+      ).toBeVisible();
+      await page.waitForTimeout(200);
+      const backPerspStats = await scanCanvasOrangePixels(page);
+      expect(backPerspStats.orangeCount, `${sc.name} Back Persp`).toBeGreaterThan(50);
+    }
+
+    assertNoErrors(errs);
+  });
+
+  test('syncs inline {a <= t <= b} domain into Style Popover paramRange (S4)', async ({ page }) => {
+    const errs = attachErrorListeners(page);
+    await page.goto('/graphstudio/');
+    await clearAndAddExpression(page, 'r(t) = (cos(t), sin(t), t) {0 <= t <= 20}');
+    await page.locator('[data-testid^="expr-style-btn-"]').first().click();
+    expect(await page.locator('input[aria-label="t min"]').inputValue()).toBe('0');
+    expect(await page.locator('input[aria-label="t max"]').inputValue()).toBe('20');
+    await page.keyboard.press('Escape');
+    assertNoErrors(errs);
+  });
+
+  test('captures verified desktop (1280x800) & mobile (390x844) screenshots with clean mobile card layout', async ({
+    page,
+  }, testInfo) => {
+    const errs = attachErrorListeners(page);
+    const desktopShot = resolveScreenshotPath(testInfo, 'graphstudio-3d-desktop.png');
+    const mobileShot = resolveScreenshotPath(testInfo, 'graphstudio-3d-mobile-390x844.png');
+    mkdirSync(dirname(desktopShot), { recursive: true });
+    mkdirSync(dirname(mobileShot), { recursive: true });
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto('/graphstudio/');
@@ -524,7 +600,7 @@ test.describe('GraphStudio 3D Line P0–P2 E2E (SwiftShader WebGL)', () => {
     await clearAndAddExpression(page, 'z = 0.25*(x^2 - y^2)');
     await addExtraExpression(page, 'r(t) = (2.5*cos(t), 2.5*sin(t), 0.35*t) {-6 <= t <= 6}');
     await page.waitForTimeout(500);
-    await page.screenshot({ path: DESKTOP_SHOT });
+    await page.screenshot({ path: desktopShot });
 
     // Mobile 390x844 check
     await page.setViewportSize({ width: 390, height: 844 });
@@ -545,7 +621,7 @@ test.describe('GraphStudio 3D Line P0–P2 E2E (SwiftShader WebGL)', () => {
     expect(overflowCheck.editCount).toBeGreaterThanOrEqual(1);
     expect(overflowCheck.anyVisibleEdit).toBe(true);
 
-    await page.screenshot({ path: MOBILE_SHOT });
+    await page.screenshot({ path: mobileShot });
     assertNoErrors(errs);
   });
 

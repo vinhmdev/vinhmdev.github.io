@@ -240,8 +240,30 @@ export function isTupleValuedDefinition(rawLatex: string): boolean {
   const eqIdx = rawLatex.indexOf('=');
   if (eqIdx < 0) return false;
   let rhs = rawLatex.slice(eqIdx + 1).trim();
-  // Strip optional trailing domain restriction `{...}` or `\{...\}`
-  rhs = rhs.replace(/\\?\{[^{}]*\\?\}\s*$/, '').trim();
+  // Strip optional trailing domain restriction `{...}` or `\{...\}` (supports nested braces and preceding `,` / `;`)
+  if (rhs.endsWith('}')) {
+    let braceDepth = 0;
+    let startIdx = -1;
+    for (let i = rhs.length - 1; i >= 0; i--) {
+      if (rhs[i] === '}') {
+        braceDepth++;
+      } else if (rhs[i] === '{') {
+        braceDepth--;
+        if (braceDepth === 0) {
+          startIdx = i;
+          break;
+        }
+      }
+    }
+    if (startIdx > 0) {
+      let cut = startIdx;
+      if (rhs[cut - 1] === '\\') cut--;
+      rhs = rhs.slice(0, cut).trimEnd();
+      if (rhs.endsWith(',') || rhs.endsWith(';')) {
+        rhs = rhs.slice(0, -1).trimEnd();
+      }
+    }
+  }
   rhs = rhs.replace(/^\\left\s*/, '').replace(/\\right\s*([)\]>]|\\rangle)$/, '$1');
   if (rhs.startsWith('\\langle') && rhs.endsWith('\\rangle')) {
     rhs = `<${rhs.slice(7, -7)}>`;

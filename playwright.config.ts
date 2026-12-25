@@ -1,11 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
-const SCRATCH_ROOT =
-  '/Users/vinh/Library/Application Support/orca/chat-scratch/151283f7dfc49380900a0afa7984e12d';
-
 export default defineConfig({
   testDir: './tests/e2e',
-  outputDir: `${SCRATCH_ROOT}/playwright-test-results`,
+  outputDir: process.env.PLAYWRIGHT_OUTPUT_DIR || 'test-results',
   fullyParallel: false,
   workers: 1,
   retries: 0,

@@ -19,6 +19,7 @@ import { runCustomOptimizerTrajectoryInWasm } from '../extensions/quickjs-sandbo
 import { exportDualViewportPng } from '../renderers/image-exporter';
 import { fetchCommunityGraph } from '../state/firebase-gallery-store';
 import { classifyUrlHash } from '../state/hash-router';
+import { migrateLegacyManualSaveOnce } from '../state/local-persistence';
 import {
   createInitialGraphState,
   getSliderDomainMode,
@@ -443,6 +444,9 @@ export default function GraphStudioApp(): JSX.Element {
 
   // Wire Header buttons (#share-btn, #mydocs-btn), Theme & Lang events, and Initial / Dynamic URL Hash
   useEffect(() => {
+    // One-time migration of legacy browser save before initial blank auto-save fires (S1 / DEF-01)
+    migrateLegacyManualSaveOnce();
+
     const onShareClick = (): void => graphStore.getState().setShareModalOpen(true);
     const onDocsClick = (): void => graphStore.getState().setGalleryDrawerOpen(true, 'my_docs');
     const onThemeChange = (e: Event): void => {

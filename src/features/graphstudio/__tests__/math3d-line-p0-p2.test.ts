@@ -74,23 +74,33 @@ import {
 } from '../core/geometry3d/parametric-mesher';
 import {
   classifyLatexExpression,
+  isTupleValuedDefinition,
   parseNumericOrConstExpr,
 } from '../core/parser/ast-classifier';
 import { formatExpressionForKatex } from '../core/parser/cortex-setup';
-import { computeNiceStep, formatTickLabel } from '../renderers/math3d/axes-box';
+import {
+  buildAxesAndBoxGroup,
+  computeNiceStep,
+  formatTickLabel,
+} from '../renderers/math3d/axes-box';
+import { hashTypedBytes } from '../renderers/math3d/math3d-engine';
 import {
   computeAutoFitBounds3D,
+  computeDefaultCamera3D,
   createSceneTransform,
   DEFAULT_VIEWPORT_3D,
   formatMath3DObjectLabel,
   mathToSceneThree,
+  NORM_SCENE_EXTENT,
   sceneThreeToMath,
 } from '../renderers/math3d/three-types';
 import {
   clearManualSnapshotFromLocalStorage,
   loadManualSnapshotFromLocalStorage,
   loadStateFromLocalStorage,
+  MANUAL_SAVE_MIGRATED_KEY_V2,
   MANUAL_SAVE_STORAGE_KEY_V2,
+  migrateLegacyManualSaveOnce,
   saveManualSnapshotToLocalStorage,
   STORAGE_KEY_V2,
 } from '../state/local-persistence';
@@ -876,5 +886,359 @@ describe('P2 — JIT Safety Guards, URL Codec Round-Trip & Derivative Button Fil
       h(ExpressionSidebar, { storeState: graphStore.getState(), visibleSection: 'all' })
     );
     expect(c2dHtml).toContain('Toggle 1st Derivative');
+  });
+
+  it('covers Stage 3B code review regressions (B1, B3, S1-S5, N1-N4)', () => {
+    const base = createInitialGraphState('T-00');
+    const makeReq = (
+      expressions: typeof base.expressions,
+      overrides?: Partial<Parameters<typeof executeComputeJob>[0]>
+    ) => ({
+      type: 'EVALUATE_FRAME' as const,
+      seq: 1,
+      graphDimension: '3d' as const,
+      viewMode: 'inference' as const,
+      viewport3D: DEFAULT_VIEWPORT_3D,
+      expressions,
+      paramValues: {},
+      symbolOverrides: {},
+      subgradConvention: 'zero' as const,
+      leftViewport: base.leftViewport,
+      rightViewport: base.rightViewport,
+      screenWidth: 640,
+      screenHeight: 480,
+      dataPoints: [],
+      lossKind: 'mse' as const,
+      regularizationKind: 'none' as const,
+      regularizationRadius: 1.5,
+      batchNormEnabled: false,
+      optimizerRace: base.optimizerRace,
+      hoveredDataPointId: null,
+      ...overrides,
+    });
+
+    // B1: hyperparameter sliders (\alpha, k, \lambda) & symbolOverrides / unlockedSymbols invalidate curve3DResultCache
+    for (const [sym, latex, v1, v2] of [
+      ['alpha', 'r(t) = (\\alpha * \\cos(t), \\alpha * \\sin(t), 0)', 1, 3],
+      ['k', 'r(t) = (k * \\cos(t), k * \\sin(t), 0)', 1, 2.5],
+      ['lambda', 'r(t) = (\\lambda * \\cos(t), \\lambda * \\sin(t), 0)', 1, 2],
+    ] as const) {
+      const exprs = [
+        {
+          id: `b1-${sym}`,
+          latex,
+          color: '#f97316',
+          visible: true,
+          showFirstDerivative: false,
+          showSecondDerivative: false,
+        },
+      ];
+      const r1 = executeComputeJob(makeReq(exprs, { paramValues: { [sym]: v1 } }));
+      const r2 = executeComputeJob(makeReq(exprs, { paramValues: { [sym]: v2 } }));
+      const p1 = r1.math3DPackets?.[0];
+      const p2 = r2.math3DPackets?.[0];
+      expect(p1?.kind).toBe('curve');
+      expect(p2?.kind).toBe('curve');
+      if (p1?.kind === 'curve' && p2?.kind === 'curve') {
+        expect(Math.abs(p2.positions[0] - p1.positions[0])).toBeGreaterThan(0.5);
+      }
+    }
+
+    const overrideExpr = [
+      {
+        id: 'b1-ovr',
+        latex: '(\\cos(s), \\sin(s), s)',
+        color: '#f97316',
+        visible: true,
+        showFirstDerivative: false,
+        showSecondDerivative: false,
+      },
+    ];
+    const ovr1 = executeComputeJob(
+      makeReq(overrideExpr, { paramValues: { s: 1 }, symbolOverrides: {} })
+    );
+    const ovr2 = executeComputeJob(
+      makeReq(overrideExpr, { paramValues: { s: 1 }, symbolOverrides: { s: 'param' } })
+    );
+    expect(ovr1.math3DPackets?.[0].kind).toBe('curve');
+    expect(ovr2.math3DPackets?.[0].kind).toBe('point');
+
+    const unlockExpr = [
+      {
+        id: 'b1-unl',
+        latex: 'r(t) = (t, \\sqrt{d_k}, 0)',
+        color: '#f97316',
+        visible: true,
+        showFirstDerivative: false,
+        showSecondDerivative: false,
+      },
+    ];
+    const unlLocked = executeComputeJob(
+      makeReq(unlockExpr, {
+        paramValues: { d_k: -2 },
+        paramBounds: { d_k: { min: 0.5, max: 64, domainMode: 'positive' } },
+      })
+    );
+    const unlFree = executeComputeJob(
+      makeReq(unlockExpr, {
+        paramValues: { d_k: -2 },
+        paramBounds: { d_k: { min: -5, max: 5, domainMode: 'free' } },
+      })
+    );
+    const pLocked = unlLocked.math3DPackets?.[0];
+    const pFree = unlFree.math3DPackets?.[0];
+    expect(pLocked?.kind).toBe('curve');
+    expect(pFree?.kind).toBe('curve');
+    if (pLocked?.kind === 'curve' && pFree?.kind === 'curve') {
+      // With positive lock, sqrt(d_k) is clamped via Max(d_k, 0.0001); with free unlock, sqrt(-2) yields NaN -> empty curve
+      expect(pLocked.positions.length).toBeGreaterThan(0);
+      expect(pFree.positions.length).toBe(0);
+    }
+
+    // B3: computeDefaultCamera3D centers & scales camera for micro 1e-6 and far-origin 1e6 bounds
+    for (const b of [
+      { xMin: -2e-6, xMax: 2e-6, yMin: -2e-6, yMax: 2e-6, zMin: -2e-6, zMax: 2e-6 },
+      { xMin: 999995, xMax: 1000005, yMin: 999995, yMax: 1000005, zMin: -5, zMax: 5 },
+    ]) {
+      const cam = computeDefaultCamera3D(b, 'perspective');
+      const xf = createSceneTransform(b, 'equal');
+      const cp = mathToSceneThree(...cam.position, xf);
+      const ct = mathToSceneThree(...cam.target, xf);
+      const normDist = Math.hypot(cp[0] - ct[0], cp[1] - ct[1], cp[2] - ct[2]);
+      expect(ct[0]).toBeCloseTo(0, 8);
+      expect(ct[1]).toBeCloseTo(0, 8);
+      expect(ct[2]).toBeCloseTo(0, 8);
+      const expectedDist = Math.hypot(0.72, 0.72, 0.56) * NORM_SCENE_EXTENT * 1.55;
+      expect(normDist).toBeCloseTo(expectedDist, 2);
+    }
+
+    // S1: one-time backward migration of legacy STORAGE_KEY_V2 into MANUAL_SAVE_STORAGE_KEY_V2
+    const backing = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        backing.set(k, v);
+      },
+      removeItem: (k: string) => {
+        backing.delete(k);
+      },
+    });
+    try {
+      // Truly blank T-00 snapshot (empty expressions + T-00) must NOT migrate
+      backing.set(
+        STORAGE_KEY_V2,
+        JSON.stringify({ ...createInitialGraphState('T-00'), expressions: [] })
+      );
+      expect(migrateLegacyManualSaveOnce()).toBe(false);
+      expect(backing.get(MANUAL_SAVE_MIGRATED_KEY_V2)).toBe('1');
+      expect(loadManualSnapshotFromLocalStorage()).toBeNull();
+
+      // Non-empty legacy snapshot migrates once when flag absent, then survives auto-save overwrite & manual clear
+      backing.clear();
+      backing.set(STORAGE_KEY_V2, JSON.stringify(createInitialGraphState('M3D-04')));
+      expect(migrateLegacyManualSaveOnce()).toBe(true);
+      expect(backing.has(MANUAL_SAVE_STORAGE_KEY_V2)).toBe(true);
+      expect(loadManualSnapshotFromLocalStorage()?.activeTemplateId).toBe('M3D-04');
+      backing.set(STORAGE_KEY_V2, JSON.stringify(createInitialGraphState('T-00')));
+      expect(loadManualSnapshotFromLocalStorage()?.activeTemplateId).toBe('M3D-04');
+      expect(clearManualSnapshotFromLocalStorage()).toBe(true);
+      backing.set(STORAGE_KEY_V2, JSON.stringify(createInitialGraphState('M3D-01')));
+      expect(migrateLegacyManualSaveOnce()).toBe(false);
+      expect(loadManualSnapshotFromLocalStorage()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // S2: domain entry endpoint reaching b, large range floor, small-step floor, and pure jump sign(t)
+    const box5: Viewport3DBounds = { xMin: -5, xMax: 5, yMin: -5, yMax: 5, zMin: -5, zMax: 5 };
+    const sqrtEnd = compileCurve('r(t) = (t, \\sqrt{t - 3.98}, 0)');
+    const sqrtEndRes = sampleParametricCurve3DAdaptive(
+      sqrtEnd.kx,
+      sqrtEnd.ky,
+      sqrtEnd.kz,
+      {},
+      [0, 4],
+      { bounds: box5 }
+    );
+    let maxFiniteX = -Infinity;
+    for (let i = 0; i < sqrtEndRes.positions.length; i += 3) {
+      if (Number.isFinite(sqrtEndRes.positions[i])) {
+        maxFiniteX = Math.max(maxFiniteX, sqrtEndRes.positions[i]);
+      }
+    }
+    expect(maxFiniteX).toBeCloseTo(4, 3);
+
+    const floorWide = compileCurve('r(t) = (t, floor(t), 0)');
+    const floorWideRes = sampleParametricCurve3DAdaptive(
+      floorWide.kx,
+      floorWide.ky,
+      floorWide.kz,
+      {},
+      [-30, 30],
+      { bounds: { xMin: -35, xMax: 35, yMin: -35, yMax: 35, zMin: -5, zMax: 5 } }
+    );
+    expect(floorWideRes.breakCount).toBeGreaterThanOrEqual(10);
+    for (let i = 0; i + 5 < floorWideRes.positions.length; i += 3) {
+      const y0 = floorWideRes.positions[i + 1];
+      const y1 = floorWideRes.positions[i + 4];
+      if (Number.isFinite(y0) && Number.isFinite(y1)) {
+        expect(Math.abs(y1 - y0)).toBeLessThan(0.5);
+      }
+    }
+
+    const floorSmall = compileCurve('r(t) = (t, 0.15 * floor(t), 0)');
+    const floorSmallRes = sampleParametricCurve3DAdaptive(
+      floorSmall.kx,
+      floorSmall.ky,
+      floorSmall.kz,
+      {},
+      [-5, 5],
+      { bounds: box5 }
+    );
+    expect(floorSmallRes.breakCount).toBeGreaterThanOrEqual(5);
+    for (let i = 0; i + 5 < floorSmallRes.positions.length; i += 3) {
+      const y0 = floorSmallRes.positions[i + 1];
+      const y1 = floorSmallRes.positions[i + 4];
+      if (Number.isFinite(y0) && Number.isFinite(y1)) {
+        expect(Math.abs(y1 - y0)).toBeLessThan(0.1);
+      }
+    }
+
+    const signJump = compileCurve('r(t) = (sign(t), 0, 0)');
+    const signJumpRes = sampleParametricCurve3DAdaptive(
+      signJump.kx,
+      signJump.ky,
+      signJump.kz,
+      {},
+      [-4, 4],
+      { bounds: box5 }
+    );
+    expect(signJumpRes.breakCount).toBeGreaterThanOrEqual(1);
+
+    // S3: hashTypedBytes hashes full buffer <= 131072B and uses stride coprime to 3 above 131072B
+    {
+      const len49k = 49152 / 4;
+      const bufA = new Float32Array(len49k);
+      const bufB = new Float32Array(len49k);
+      const baseHash = hashTypedBytes(0x811c9dc5, bufA);
+      const yIdx = Math.floor(len49k / 6) * 3 + 1;
+      bufB[yIdx] = 1.25;
+      expect(hashTypedBytes(0x811c9dc5, bufB)).not.toBe(baseHash);
+      bufB[yIdx] = 0;
+      const zIdx = Math.floor(len49k / 6) * 3 + 2;
+      bufB[zIdx] = -2.5;
+      expect(hashTypedBytes(0x811c9dc5, bufB)).not.toBe(baseHash);
+    }
+    {
+      const len240k = 240000 / 4;
+      const baseBuf = new Float32Array(len240k);
+      const yOnlyBuf = new Float32Array(len240k);
+      const zOnlyBuf = new Float32Array(len240k);
+      for (let i = 0; i < len240k; i += 3) {
+        yOnlyBuf[i + 1] = 1.25;
+        zOnlyBuf[i + 2] = -2.5;
+      }
+      const baseHash = hashTypedBytes(0x811c9dc5, baseBuf);
+      expect(hashTypedBytes(0x811c9dc5, yOnlyBuf)).not.toBe(baseHash);
+      expect(hashTypedBytes(0x811c9dc5, zOnlyBuf)).not.toBe(baseHash);
+    }
+
+    // S4: explicit item.paramRange overrides inline {0 <= t <= 2} domainRange in worker
+    const s4Res = executeComputeJob(
+      makeReq([
+        {
+          id: 's4-ovr',
+          latex: 'r(t) = (t, 0, 0) \\{0 \\le t \\le 2\\}',
+          color: '#f97316',
+          visible: true,
+          showFirstDerivative: false,
+          showSecondDerivative: false,
+          paramRange: [-3, 4],
+        },
+      ])
+    );
+    const s4Pkt = s4Res.math3DPackets?.[0];
+    expect(s4Pkt?.kind).toBe('curve');
+    if (s4Pkt?.kind === 'curve') {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      for (let i = 0; i < s4Pkt.positions.length; i += 3) {
+        const vx = s4Pkt.positions[i];
+        if (!Number.isFinite(vx)) continue;
+        minX = Math.min(minX, vx);
+        maxX = Math.max(maxX, vx);
+      }
+      expect(minX).toBeLessThan(-2.5);
+      expect(maxX).toBeGreaterThan(3.5);
+    }
+
+    // S5: symbolicDiff AST bloat in paramGradKernels degrades gracefully without throwing
+    let bloatedTerm = 'a \\cdot x';
+    for (let i = 0; i < 16; i++) {
+      bloatedTerm = `\\sin(${bloatedTerm}) \\cdot \\cos(${bloatedTerm})`;
+    }
+    expect(() =>
+      executeComputeJob(
+        makeReq(
+          [
+            {
+              id: 's5-bloat',
+              latex: bloatedTerm,
+              color: '#f97316',
+              visible: true,
+              showFirstDerivative: false,
+              showSecondDerivative: false,
+            },
+          ],
+          { graphDimension: '2d', paramValues: { a: 1 } }
+        )
+      )
+    ).not.toThrow();
+
+    // N1: budget reservation prevents tail starvation on high-frequency cos(80t)
+    const hf = compileCurve('r(t) = (t, \\cos(80 \\cdot t), 0)');
+    const hfRes = sampleParametricCurve3DAdaptive(hf.kx, hf.ky, hf.kz, {}, [-4, 4], {
+      bounds: box5,
+      maxDepth: 6,
+      maxPoints: 4096,
+    });
+    expect(hfRes.pointCount).toBeLessThanOrEqual(4096);
+    let hfMaxX = -Infinity;
+    for (let i = 0; i < hfRes.positions.length; i += 3) {
+      if (Number.isFinite(hfRes.positions[i])) hfMaxX = Math.max(hfMaxX, hfRes.positions[i]);
+    }
+    expect(hfMaxX).toBeGreaterThan(3.8);
+
+    // N2: `y = \sin x \{x > 0\}` keeps domain guard outside `\sin(...)`
+    const n2Cls = classifyLatexExpression('y = \\sin x \\{x > 0\\}');
+    expect(n2Cls.valid).toBe(true);
+    const n2Kernel = compileJet2Kernel(n2Cls.stabilizedExpr, n2Cls.primaryVar);
+    expect(n2Kernel.evalScalar(1, {})).toBeCloseTo(Math.sin(1), 10);
+    expect(Number.isNaN(n2Kernel.evalScalar(-1, {}))).toBe(true);
+
+    // N3: ULP-stagnant huge bounds terminate cleanly via tick loop cap
+    vi.stubGlobal('document', {
+      createElement: () => ({ width: 0, height: 0, getContext: () => null }),
+    });
+    try {
+      const t0 = performance.now();
+      const ulpBox = buildAxesAndBoxGroup({
+        bounds: { xMin: 1e16, xMax: 1e16 + 1, yMin: 1e16, yMax: 1e16 + 1, zMin: 1e16, zMax: 1e16 + 1 },
+        isDark: false,
+        showAxes: true,
+        showBox: true,
+        showGrid: true,
+      });
+      expect(ulpBox.children.length).toBeGreaterThan(0);
+      expect(performance.now() - t0).toBeLessThan(200);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // N4: nested-brace and comma-preceded trailing domain in isTupleValuedDefinition
+    expect(
+      isTupleValuedDefinition('r(t) = (\\cos(t), \\sin(t), t), \\{0 \\le t \\le \\frac{\\pi}{2}\\}')
+    ).toBe(true);
+    expect(isTupleValuedDefinition('f(x) = x^2 + \\{x > 0\\}')).toBe(false);
   });
 });

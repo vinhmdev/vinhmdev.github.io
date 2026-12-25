@@ -363,8 +363,18 @@ export function sampleParametricCurve3DAdaptive(
     return { isDiscontinuity, left: lo, right: hi };
   };
 
-  const subdivide = (a: CurveSample, b: CurveSample, depth: number): void => {
+  const subdivide = (
+    a: CurveSample,
+    b: CurveSample,
+    depth: number,
+    minReserve = 0
+  ): void => {
     if (budgetLeft <= 0) return;
+
+    const canRecurse = depth < maxDepth && budgetLeft - minReserve > 2;
+    const depthDiv = 1 << Math.min(depth, 20);
+    const localBaseline =
+      medianSeedDist > 1e-12 ? medianSeedDist / depthDiv : maxSpan / (nSeeds * depthDiv);
 
     if (!a.valid && !b.valid) {
       pushBreak();
@@ -379,7 +389,18 @@ export function sampleParametricCurve3DAdaptive(
         pushBreak();
       } else {
         pushBreak();
-        if (validEdge) pushSample(validEdge);
+        if (validEdge) {
+          pushSample(validEdge);
+          if (validEdge.t < b.t) {
+            if (canRecurse) {
+              subdivide(validEdge, b, depth + 1, minReserve);
+            } else {
+              pushSample(b);
+            }
+          }
+        } else {
+          pushSample(b);
+        }
       }
       return;
     }
@@ -388,7 +409,7 @@ export function sampleParametricCurve3DAdaptive(
     const midT = 0.5 * (a.t + b.t);
     if (midT === a.t || midT === b.t || b.t - a.t <= dtMin) {
       const midCheck = evalAt(midT);
-      if (!midCheck.valid || dAB > Math.max(medianSeedDist * 6, maxSpan * 0.5)) {
+      if (!midCheck.valid || dAB > Math.max(localBaseline * 6, maxSpan * 0.5)) {
         pushBreak();
       } else {
         pushSample(b);
@@ -400,9 +421,9 @@ export function sampleParametricCurve3DAdaptive(
 
     // Tier (a): asymptote / non-finite midpoint divergence
     if (!mid.valid) {
-      if (depth < maxDepth && budgetLeft > 2) {
-        subdivide(a, mid, depth + 1);
-        subdivide(mid, b, depth + 1);
+      if (canRecurse) {
+        subdivide(a, mid, depth + 1, minReserve);
+        subdivide(mid, b, depth + 1, minReserve);
       } else {
         pushBreak();
       }
@@ -416,10 +437,9 @@ export function sampleParametricCurve3DAdaptive(
 
     // Check Tier (a) branch-flipping divergence OR Tier (b) finite step jump
     const isDivergentMid = dAB > 1e-12 && maxHalf > 2.2 * dAB && maxHalf > maxSpan * 0.05;
-    const isSpikeVsMedian =
-      medianSeedDist > 1e-12 && dAB > medianSeedDist * 4.5 && dAB > maxSpan * 1e-3;
+    const isSpikeVsMedian = dAB > localBaseline * 4.0 && dAB > maxSpan * 1e-3;
     const isAsymmetricStep =
-      maxHalf > maxSpan * 1e-3 && minHalf < 0.08 * maxHalf && maxHalf > medianSeedDist * 2.5;
+      maxHalf > maxSpan * 1e-3 && minHalf < 0.08 * maxHalf && maxHalf > localBaseline * 2.5;
 
     if (isDivergentMid || isSpikeVsMedian || isAsymmetricStep) {
       const refined = bisectJumpOrPole(a, b);
@@ -437,9 +457,9 @@ export function sampleParametricCurve3DAdaptive(
         return;
       }
       // Smooth fast curve (e.g. 40*cos(10*t)) — keep continuous and subdivide normally!
-      if (depth < maxDepth && budgetLeft > 2) {
-        subdivide(a, mid, depth + 1);
-        subdivide(mid, b, depth + 1);
+      if (canRecurse) {
+        subdivide(a, mid, depth + 1, minReserve);
+        subdivide(mid, b, depth + 1, minReserve);
         return;
       }
       pushSample(mid);
@@ -470,10 +490,26 @@ export function sampleParametricCurve3DAdaptive(
     const cosSq =
       len1Sq > 1e-24 && len2Sq > 1e-24 ? (dot > 0 ? (dot * dot) / (len1Sq * len2Sq) : 0) : 1;
 
-    if (depth < maxDepth && budgetLeft > 2 && (dPerp > chordTol || cosSq < cosBendTolSq)) {
-      subdivide(a, mid, depth + 1);
-      subdivide(mid, b, depth + 1);
+    if (canRecurse && (dPerp > chordTol || cosSq < cosBendTolSq)) {
+      subdivide(a, mid, depth + 1, minReserve);
+      subdivide(mid, b, depth + 1, minReserve);
     } else {
+      if (depth >= maxDepth && dAB > Math.max(localBaseline * 3.5, maxSpan * 1e-3)) {
+        const refined = bisectJumpOrPole(a, b);
+        if (refined.isDiscontinuity) {
+          if (refined.left.valid && refined.left.t > a.t) {
+            pushSample(refined.left);
+          }
+          pushBreak();
+          if (refined.right.valid) {
+            pushSample(refined.right);
+          }
+          if (b.t > refined.right.t) {
+            pushSample(b);
+          }
+          return;
+        }
+      }
       pushSample(mid);
       pushSample(b);
     }
@@ -483,7 +519,8 @@ export function sampleParametricCurve3DAdaptive(
     pushSample(seeds[0]);
   }
   for (let i = 0; i < nSeeds && budgetLeft > 0; i++) {
-    subdivide(seeds[i], seeds[i + 1], 0);
+    const minReserve = 2 * (nSeeds - 1 - i);
+    subdivide(seeds[i], seeds[i + 1], 0, minReserve);
   }
 
   // Extract valid points for degenerate constant-curve & seam-closure checks
