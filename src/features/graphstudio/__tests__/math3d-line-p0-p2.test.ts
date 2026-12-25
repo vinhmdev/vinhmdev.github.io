@@ -1142,6 +1142,14 @@ describe('P2 — JIT Safety Guards, URL Codec Round-Trip & Derivative Button Fil
       expect(hashTypedBytes(0x811c9dc5, yOnlyBuf)).not.toBe(baseHash);
       expect(hashTypedBytes(0x811c9dc5, zOnlyBuf)).not.toBe(baseHash);
     }
+    // Unaligned byteOffset must bypass Uint32Array view without throwing RangeError
+    {
+      const unaligned = new Uint8Array(new ArrayBuffer(16), 1, 12);
+      const h0 = hashTypedBytes(0, unaligned);
+      unaligned[5] = 42;
+      const h1 = hashTypedBytes(0, unaligned);
+      expect(h1).not.toBe(h0);
+    }
 
     // S4: explicit item.paramRange overrides inline {0 <= t <= 2} domainRange in worker
     const s4Res = executeComputeJob(

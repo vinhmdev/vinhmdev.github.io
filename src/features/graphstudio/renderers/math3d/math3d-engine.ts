@@ -116,35 +116,29 @@ export function hashTypedBytes(seed: number, arr?: ArrayBufferView): number {
   h = Math.imul(h ^ arr.byteLength, 0x01000193) >>> 0;
 
   const u32Count = arr.byteLength >>> 2;
-  if (u32Count > 0) {
-    const u32 = new Uint32Array(
-      arr.buffer,
-      arr.byteOffset,
-      arr.byteOffset % 4 === 0 ? u32Count : 0
-    );
-    if (u32.length > 0) {
-      let step = 1;
-      if (arr.byteLength > 131072) {
-        step = Math.max(1, Math.floor(u32.length / 4096));
-        if (step % 3 === 0) step += 1;
-      }
-      for (let i = 0; i < u32.length; i += step) {
+  if (u32Count > 0 && arr.byteOffset % 4 === 0) {
+    const u32 = new Uint32Array(arr.buffer, arr.byteOffset, u32Count);
+    let step = 1;
+    if (arr.byteLength > 131072) {
+      step = Math.max(1, Math.floor(u32.length / 4096));
+      if (step % 3 === 0) step += 1;
+    }
+    for (let i = 0; i < u32.length; i += step) {
+      h = Math.imul(h ^ u32[i], 0x01000193) >>> 0;
+    }
+    if (step > 1) {
+      for (let i = Math.max(0, u32.length - 12); i < u32.length; i++) {
         h = Math.imul(h ^ u32[i], 0x01000193) >>> 0;
       }
-      if (step > 1) {
-        for (let i = Math.max(0, u32.length - 12); i < u32.length; i++) {
-          h = Math.imul(h ^ u32[i], 0x01000193) >>> 0;
-        }
-      }
-      const remStart = u32.length * 4;
-      if (remStart < arr.byteLength) {
-        const u8 = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
-        for (let i = remStart; i < u8.length; i++) {
-          h = Math.imul(h ^ u8[i], 0x01000193) >>> 0;
-        }
-      }
-      return h >>> 0;
     }
+    const remStart = u32.length * 4;
+    if (remStart < arr.byteLength) {
+      const u8 = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+      for (let i = remStart; i < u8.length; i++) {
+        h = Math.imul(h ^ u8[i], 0x01000193) >>> 0;
+      }
+    }
+    return h >>> 0;
   }
 
   // Fallback for unaligned byte offsets
